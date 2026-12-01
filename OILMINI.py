@@ -14,17 +14,27 @@
 # =============================================================================
 
 from datetime import datetime, time as dt_time, timedelta, timezone
+import json
 import os
 import re
 import threading
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from growwapi import GrowwAPI
 
 warnings.filterwarnings("ignore", category=FutureWarning)
+
+
+def _load_expiries(instrument):
+    config_path = Path(__file__).with_name("scheduler_config.json")
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))["expiries"][instrument]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"Unable to load expiries.{instrument} from {config_path}: {exc}") from exc
 
 
 CONFIG = {
@@ -44,27 +54,8 @@ CONFIG = {
     # Option series: keep the expiry list dynamic; do not hardcode a single option symbol.
     "option_symbols": [],
 
-    "future_expiry_fs": [
-        
-       
-        "19JAN27",
-        "19FEB27",
-    ],
-    "future_order_expiry": [
-       
-        
-        "19JAN",
-    ],
-    "option_expiry_fs": [
-                
-        "16Dec26",
-        "15Jan27",
-    ],
-    "option_order_expiry": [
-       
-        
-        "16NOV",
-    ],
+    # Future/option expiry arrays come from scheduler_config.json (expiries.CRUDEOILM).
+    **_load_expiries("CRUDEOILM"),
     "strike_step": 50,
     "strike_start": 5000,
     "strike_end": 8000,

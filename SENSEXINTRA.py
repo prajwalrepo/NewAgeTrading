@@ -15,18 +15,28 @@
 # =============================================================================
 
 from datetime import datetime, time as dt_time, timedelta, timezone
+import json
 import os
 import re
 import sys
 import threading
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from growwapi import GrowwAPI
 
 warnings.filterwarnings("ignore", category=FutureWarning)
+
+
+def _load_expiries(instrument):
+    config_path = Path(__file__).with_name("scheduler_config.json")
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))["expiries"][instrument]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"Unable to load expiries.{instrument} from {config_path}: {exc}") from exc
 
 
 CONFIG = {
@@ -47,11 +57,9 @@ CONFIG = {
     # Supported entries:
     # 1) String: "08Sep26" (uses matching order_expiry_* by index if provided as list)
     # 2) Dict: {"candle": "25Aug26", "order": "26AUG"} for monthly style order token
-    "expiry_fs": ["26Nov26","03Dec26", "10Dec26", "17Dec26", "24Dec26", "31Dec26",  "07Jan27"],
-    # Order expiry token(s) paired with expiry_fs by index for list usage.
-    # Weekly-style examples: "26908" (YYMDD)
-    # Monthly-style examples: "26AUG" (YYMMM)
-    "order_expiry": ["26NOV","26D03", "26D10", "26D17", "26D24", "26DEC",  "27107"],
+    # expiry_fs / order_expiry come from scheduler_config.json (expiries.SENSEX).
+    # Weekly-style order tokens: "26D03"; monthly-style: "26DEC".
+    **_load_expiries("SENSEX"),
     "strike_step": 100,
     # Keep the configured universe wide enough for normal SENSEX movement.
     # ATM selection then chooses the nearest 100-point strike to the index.

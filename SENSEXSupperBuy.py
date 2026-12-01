@@ -16,6 +16,15 @@ from growwapi import GrowwAPI
 INTERVAL_MINUTES = 2
 INTERVAL_NAME = "2minute"
 
+
+def _load_expiries(instrument):
+    config_path = Path(__file__).with_name("scheduler_config.json")
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))["expiries"][instrument]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"Unable to load expiries.{instrument} from {config_path}: {exc}") from exc
+
+
 CONFIG = {
     "script_name": "SENSEXSupperBuy",
     "index_symbol": "SENSEX",
@@ -27,8 +36,8 @@ CONFIG = {
     # Position sizing is bounded by both the allocation and this lot cap.
     "lot_size": 20,
     "max_lots_per_trade": 5,
-    "expiry_fs": ["26Nov26","03Dec26", "10Dec26", "17Dec26", "24Dec26", "31Dec26",  "07Jan27"],   
-    "order_expiry": ["26NOV","26D03", "26D10", "26D17", "26D24", "26DEC",  "27107"],
+    # expiry_fs / order_expiry come from scheduler_config.json (expiries.SENSEX).
+    **_load_expiries("SENSEX"),
     "entry_window_start": "09:15",
     "entry_window_end": "15:10",
     "run_end_time": "15:30",
@@ -1224,8 +1233,6 @@ def _apply_scheduler_overrides(config):
         "factor",
         "strike_step",
         "lot_size",
-        "expiry_fs",
-        "order_expiry",
         "entry_window_start",
         "entry_window_end",
         "run_end_time",

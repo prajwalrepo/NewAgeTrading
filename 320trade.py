@@ -11,6 +11,7 @@
 
 from datetime import datetime, timedelta, time as dt_time, timezone
 import math
+import json
 import os
 import re
 import threading
@@ -28,6 +29,14 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 LOG_DIR = Path(__file__).parent / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 TRADE_LOG_FILE = LOG_DIR / f"320trade_{datetime.now().strftime('%Y%m%d')}.log"
+
+
+def _load_expiries(instrument):
+    config_path = Path(__file__).with_name("scheduler_config.json")
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))["expiries"][instrument]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"Unable to load expiries.{instrument} from {config_path}: {exc}") from exc
 
 
 CONFIG = {
@@ -75,8 +84,7 @@ CONFIG = {
         "strike_step": 50,
         "strike_start": 20000,
         "strike_end": 28000,
-        "expiry_fs": ["01Dec26", "08Dec26", "15Dec26", "22Dec26", "23Feb27", "25Jan27", "28Dec27", "29Dec26"],
-        "order_expiry": ["26D01CE", "26D08CE", "26D15CE", "26D22CE", "27FEBCE", "27JANCE", "27DECCE", "26DECCE"],
+        **_load_expiries("NIFTY"),
         # Per-leg profit and loss limits as a percentage of premium cost.
         "take_profit_percent": 150.0,
         "stop_loss_percent": 30.0,
@@ -94,8 +102,7 @@ CONFIG = {
         "strike_step": 100,
         "strike_start": 60000,
         "strike_end": 80000,
-        "expiry_fs": ["03Dec26", "10Dec26", "17Dec26", "24Dec26", "31Dec26", "26Nov26", "07Jan27", "30Dec27", "28Jan27", "24Jun27", "25Mar27"],
-        "order_expiry": ["26D03", "26D10", "26D17", "26D24", "26DEC", "26NOV", "27107", "27DEC", "27JAN", "27JUN", "27MAR"],
+        **_load_expiries("SENSEX"),
         # Per-leg profit and loss limits as a percentage of premium cost.
         "take_profit_percent": 200.0,
         "stop_loss_percent": 30.0,

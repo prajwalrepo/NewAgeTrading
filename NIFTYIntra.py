@@ -17,18 +17,28 @@
 # =============================================================================
 
 from datetime import datetime, time as dt_time, timedelta, timezone
+import json
 import os
 import re
 import sys
 import threading
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from growwapi import GrowwAPI
 
 warnings.filterwarnings("ignore", category=FutureWarning)
+
+
+def _load_expiries(instrument):
+    config_path = Path(__file__).with_name("scheduler_config.json")
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))["expiries"][instrument]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"Unable to load expiries.{instrument} from {config_path}: {exc}") from exc
 
 
 CONFIG = {
@@ -49,11 +59,9 @@ CONFIG = {
     # Supported entries:
     # 1) String: "08Sep26" (uses matching order_expiry_* by index if provided as list)
     # 2) Dict: {"candle": "25Aug26", "order": "26AUG"} for monthly style order token
-    "expiry_fs": ["01Dec26", "08Dec26", "15Dec26", "22Dec26", "23Feb27", "25Jan27", "28Dec27", "29Dec26"],
-    # Order expiry token(s) paired with expiry_fs by index for list usage.
-    # Weekly-style examples: "26908" (YYMDD)
-    # Monthly-style examples: "26AUG" (YYMMM)
-    "order_expiry": ["26D01CE", "26D08CE", "26D15CE", "26D22CE", "27FEBCE", "27JANCE", "27DECCE", "26DECCE"],
+    # expiry_fs / order_expiry come from scheduler_config.json (expiries.NIFTY).
+    # Weekly-style order tokens: "26D01"; monthly-style: "26DEC".
+    **_load_expiries("NIFTY"),
     "strike_step": 50,
     "strike_start": 20000,
     "strike_end": 30000,

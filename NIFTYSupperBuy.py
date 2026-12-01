@@ -16,6 +16,15 @@ from growwapi import GrowwAPI
 INTERVAL_MINUTES = 2
 INTERVAL_NAME = "2minute"
 
+
+def _load_expiries(instrument):
+    config_path = Path(__file__).with_name("scheduler_config.json")
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))["expiries"][instrument]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RuntimeError(f"Unable to load expiries.{instrument} from {config_path}: {exc}") from exc
+
+
 CONFIG = {
     "script_name": "NIFTYSupperBuy",
     "index_symbol": "NIFTY",
@@ -27,8 +36,8 @@ CONFIG = {
     # Position sizing is bounded by both the allocation and this lot cap.
     "lot_size": 65,
     "max_lots_per_trade": 2,
-    "expiry_fs": ["01Dec26", "08Dec26", "15Dec26", "22Dec26", "23Feb27", "25Jan27", "28Dec27", "29Dec26"],
-    "order_expiry": ["26D01CE", "26D08CE", "26D15CE", "26D22CE", "27FEBCE", "27JANCE", "27DECCE", "26DECCE"],
+    # expiry_fs / order_expiry come from scheduler_config.json (expiries.NIFTY).
+    **_load_expiries("NIFTY"),
     "entry_window_start": "09:15",
     "entry_window_end": "15:10",
     "run_end_time": "15:30",
@@ -1224,8 +1233,6 @@ def _apply_scheduler_overrides(config):
         "factor",
         "strike_step",
         "lot_size",
-        "expiry_fs",
-        "order_expiry",
         "entry_window_start",
         "entry_window_end",
         "run_end_time",

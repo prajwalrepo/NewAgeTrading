@@ -114,7 +114,7 @@
       "strike_step": 50,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Monday through Friday in paper-only mode. BUY confirmation uses two closed 2-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily summary includes completed-trade P&L."
+      "notes": "Runs Monday through Friday in paper-only mode. BUY confirmation uses two closed 2-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "SENSEXSupperBuy": {
@@ -140,7 +140,7 @@
       "strike_step": 100,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Wednesday and Thursday in paper-only mode. Milestone emails trigger every 20 option points up from entry and down from the running peak."
+      "notes": "Runs Wednesday and Thursday in paper-only mode. Milestone emails trigger every 20 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "320trade": {
@@ -165,7 +165,7 @@
       "run_time_end": "23:35",
       "api_delay_seconds": 0,
       "send_signal_emails": true,
-      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 2-minute candles, books maximum profit at 30 points, and sends milestone emails at each 10-point move from entry or down from the running peak. Starts first to reduce Groww API contention. Paper-only."
+      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 2-minute candles, books maximum profit at 30 points, and sends milestone emails at each 10-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts first to reduce Groww API contention. Paper-only."
     },
 
     "GOLDMINI": {
@@ -178,7 +178,7 @@
       "run_time_end": "23:35",
       "api_delay_seconds": 45,
       "send_signal_emails": true,
-      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 3-minute candles; milestone emails trigger at each 100-point move from entry or down from the running peak. Starts after OILMINI to reduce Groww API contention. Paper-only."
+      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 3-minute candles; milestone emails trigger at each 100-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts after OILMINI to reduce Groww API contention. Paper-only."
     },
 
     "NATGASMINI": {
@@ -191,7 +191,7 @@
       "run_time_end": "23:35",
       "api_delay_seconds": 90,
       "send_signal_emails": true,
-      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 3-minute candles; milestone emails trigger at each 1-point move from entry or down from the running peak. Starts after OILMINI and GOLDMINI to reduce Groww API contention. Paper-only."
+      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 3-minute candles; milestone emails trigger at each 1-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts after OILMINI and GOLDMINI to reduce Groww API contention. Paper-only."
     },
 
     "SupperWeekScan": {
@@ -224,12 +224,12 @@
       "enabled": true,
       "run_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
       "run_time_start": "23:00",
-      "run_time_end": "23:05",
+      "run_time_end": "23:30",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
       "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs at 23:59 IST on weekdays using Yahoo Finance 1-day candles and the standalone yfday 350-stock watchlist. Sends BUY/SELL Excel report including empty scans."
+      "notes": "Runs on weekdays starting at 23:00 IST with up to 30 minutes to scan the standalone yfday 350-stock watchlist using Yahoo Finance 1-day candles. Sends a BUY/SELL email and Excel report, including empty scans."
     },
     "yfweek": {
       "script_name": "yfweek.py",
@@ -237,12 +237,12 @@
       "enabled": true,
       "run_days": ["FRIDAY"],
       "run_time_start": "23:00",
-      "run_time_end": "23:05",
+      "run_time_end": "23:30",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
       "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs Friday at 23:59 IST using Yahoo Finance 1-week candles and the standalone yfweek 2406-stock watchlist. Sends BUY/SELL Excel report including empty scans."
+      "notes": "Runs Friday starting at 23:00 IST with up to 30 minutes to scan the standalone yfweek 2406-stock watchlist using Yahoo Finance 1-week candles. Sends a BUY/SELL email and Excel report, including empty scans."
     }
   },
 

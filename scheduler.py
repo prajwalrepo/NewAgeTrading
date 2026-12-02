@@ -24,6 +24,7 @@ import hashlib
 from collections import deque
 from datetime import datetime, timedelta, time as dt_time, timezone
 from email.message import EmailMessage
+from html import escape as html_escape
 from pathlib import Path
 from enum import Enum
 
@@ -162,7 +163,7 @@ SCRIPTS_SCHEDULE = {
         "enabled": True,
         "run_days": [DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY],
         "run_time_start": "23:00",
-        "run_time_end": "23:05",
+        "run_time_end": "23:30",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
         "send_signal_emails": True,
@@ -175,7 +176,7 @@ SCRIPTS_SCHEDULE = {
         "enabled": True,
         "run_days": [DayOfWeek.FRIDAY],
         "run_time_start": "23:00",
-        "run_time_end": "23:05",
+        "run_time_end": "23:30",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
         "send_signal_emails": True,
@@ -595,6 +596,18 @@ def handle_process_state_changes(running_processes, script_launch_logged, blocke
             script_launch_logged.discard(config_key)
             continue
 
+        if returncode == 0:
+            logger.info(f"[COMPLETE] {config_key} completed normally")
+            stop_script(
+                run_context,
+                SCRIPTS_SCHEDULE[config_key],
+                reason="Script completed normally",
+                terminate_process=False,
+            )
+            del running_processes[config_key]
+            script_launch_logged.discard(config_key)
+            continue
+
         failure_signature, failure_summary, is_fatal = classify_process_exit(run_context, returncode)
         run_context["failure_signature"] = failure_signature
         run_context["failure_summary"] = failure_summary
@@ -708,14 +721,15 @@ PRICE_MILESTONE_FIELDS = (
 PRICE_MILESTONE_FIELD_PATTERN = re.compile(
     r"(?:^|\s)(" + "|".join(PRICE_MILESTONE_FIELDS) + r")="
 )
-TRADE_REPORT_COLUMNS = (
+BASE_TRADE_REPORT_COLUMNS = (
     "Script", "Side", "Time", "Symbol", "Strike", "Price", "Reason", "Lots",
-    "Lot Size", "Qty", "Order Placed", "Highest Price",
+    "Lot Size", "Qty", "Order Placed",
 )
-LEGACY_TRADE_REPORT_COLUMNS = TRADE_REPORT_COLUMNS[:-1]
+LEGACY_TRADE_REPORT_COLUMNS = BASE_TRADE_REPORT_COLUMNS
+TRADE_REPORT_COLUMNS = (*BASE_TRADE_REPORT_COLUMNS, "Highest Price", "PnL")
 DAILY_SUMMARY_COLUMNS = (
     "Side (CE/PE)", "Action", "Time", "Strike", "Price", "Reason", "Qty",
-    "Order Placed", "Highest Price Observed",
+    "PnL", "Order Placed", "Highest Price Observed",
 )
 TRADE_REPORT_LOCK = threading.Lock()
 PRICE_MILESTONE_EMAIL_GUARD = {}
@@ -1005,13 +1019,16 @@ def _prepare_trade_report_sheet(workbook, sheet, report_name=""):
     """Upgrade legacy trade sheets in place without losing existing rows."""
     headers = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
     if "Highest Price" not in headers:
-        event_index = headers.index("Event Key") + 1 if "Event Key" in headers else len(TRADE_REPORT_COLUMNS) + 1
-        peak_column = len(LEGACY_TRADE_REPORT_COLUMNS) + 1
-        if peak_column >= event_index:
-            peak_column = event_index
+        peak_column = headers.index("Event Key") + 1 if "Event Key" in headers else len(headers) + 1
         sheet.insert_cols(peak_column)
         sheet.cell(row=1, column=peak_column, value="Highest Price")
         sheet.column_dimensions[sheet.cell(row=1, column=peak_column).column_letter].width = 18
+        headers.insert(peak_column - 1, "Highest Price")
+    if "PnL" not in headers:
+        pnl_column = headers.index("Event Key") + 1 if "Event Key" in headers else len(headers) + 1
+        sheet.insert_cols(pnl_column)
+        sheet.cell(row=1, column=pnl_column, value="PnL")
+        headers.insert(pnl_column - 1, "PnL")
     for index, header in enumerate(TRADE_REPORT_COLUMNS, start=1):
         sheet.cell(row=1, column=index, value=header)
     event_column = len(TRADE_REPORT_COLUMNS) + 1
@@ -1064,7 +1081,53 @@ def append_trade_to_report(config_key, trade):
                 row[0].value == event_key
                 for row in sheet.iter_rows(min_row=2, min_col=key_column, max_col=key_column)
             ):
+                workbook.close()
                 return report_path, False
+            if (
+                str(trade.get("Side", "")).upper() == "SELL"
+                and trade.get("PnL") not in (None, "")
+            ):
+                header_indexes = {
+                    cell.value: index
+                    for index, cell in enumerate(sheet[1], start=1)
+                }
+                matching_rows = []
+                matching_result_exists = False
+                for row_index in range(2, sheet.max_row + 1):
+                    if (
+                        str(sheet.cell(row_index, header_indexes["Side"]).value or "").upper() == "SELL"
+                        and str(sheet.cell(row_index, header_indexes["Symbol"]).value or "") == str(trade.get("Symbol") or "")
+                        and str(sheet.cell(row_index, header_indexes["Strike"]).value or "") == str(trade.get("Strike") or "")
+                    ):
+                        existing_pnl = sheet.cell(row_index, header_indexes["PnL"]).value
+                        if existing_pnl in (None, ""):
+                            matching_rows.append(row_index)
+                        else:
+                            try:
+                                matching_result_exists |= float(existing_pnl) == float(trade["PnL"])
+                            except (TypeError, ValueError):
+                                pass
+                if matching_rows:
+                    row_index = matching_rows[-1]
+                    for column in TRADE_REPORT_COLUMNS:
+                        value = trade.get(column)
+                        if value in (None, "") or (column == "Reason" and value == "Trade result"):
+                            continue
+                        if column in {"Strike", "Price", "Lots", "Lot Size", "Qty", "Highest Price", "PnL"}:
+                            try:
+                                number = float(value)
+                                value = int(number) if number.is_integer() else number
+                            except (TypeError, ValueError):
+                                pass
+                        sheet.cell(row_index, header_indexes[column], value)
+                    sheet.cell(row_index, key_column, event_key)
+                    workbook.save(report_path)
+                    workbook.close()
+                    return report_path, True
+                if matching_result_exists:
+                    workbook.save(report_path)
+                    workbook.close()
+                    return report_path, False
         else:
             workbook = Workbook()
             sheet = _initialize_trade_report_sheet(workbook)
@@ -1072,7 +1135,7 @@ def append_trade_to_report(config_key, trade):
         row = []
         for column in TRADE_REPORT_COLUMNS:
             value = trade[column]
-            if column in {"Strike", "Price", "Lots", "Lot Size", "Qty"} and value:
+            if column in {"Strike", "Price", "Lots", "Lot Size", "Qty", "Highest Price", "PnL"} and value:
                 try:
                     number = float(value)
                     value = int(number) if number.is_integer() else number
@@ -1138,7 +1201,7 @@ def append_trade_to_monthly_report(config_key, trade):
         row = []
         for column in TRADE_REPORT_COLUMNS:
             value = trade.get(column, "")
-            if column in {"Strike", "Price", "Lots", "Lot Size", "Qty", "Highest Price"} and value:
+            if column in {"Strike", "Price", "Lots", "Lot Size", "Qty", "Highest Price", "PnL"} and value:
                 try:
                     number = float(value)
                     value = int(number) if number.is_integer() else number
@@ -1171,7 +1234,8 @@ def _trade_rows_text(rows, columns=None):
         return "\n".join(text_rows)
 
     text_rows = [" | ".join(columns)]
-    for row in rows:
+    rows_with_pnl, _ = _summary_trade_rows(rows)
+    for row in rows_with_pnl:
         side = _extract_option_side(row.get("Symbol"))
         action = str(row.get("Side", "")).upper()
         time_value = str(row.get("Time", "") or "")
@@ -1185,6 +1249,7 @@ def _trade_rows_text(rows, columns=None):
             _to_float_text(row.get("Price")),
             str(row.get("Reason", "") or ""),
             _to_int_text(row.get("Qty")),
+            _to_float_text(row.get("Summary PnL")) if row.get("Summary PnL") != "" else "",
             str(row.get("Order Placed", "") or ""),
             _compact_float(row.get("Highest Price Observed") or row.get("Highest Price")),
         )
@@ -1206,39 +1271,71 @@ def _trade_report_values(trade):
         trade.get("Qty", ""),
         trade.get("Order Placed", ""),
         float(trade.get("Highest Price Observed") or trade.get("Highest Price") or 0),
+        trade.get("PnL", ""),
     ]
     return tuple(values)
 
 
-def _completed_pnl(rows):
-    total = 0.0
-    found = False
-    buys_by_symbol = {}
-    for row in rows:
-        side = str(row.get("Side", "")).upper()
+def _summary_trade_rows(rows):
+    """Return report rows with a realized P&L value on completed SELL rows."""
+    open_buys = {}
+    enriched_rows = []
+    total_pnl = 0.0
+    has_pnl = False
+
+    for source_row in rows:
+        row = dict(source_row)
         symbol = str(row.get("Symbol", "") or "")
+        side = str(row.get("Side", "")).upper()
+        row["Summary PnL"] = ""
+
         if side == "BUY":
             try:
-                buys_by_symbol[symbol] = (float(row.get("Price", 0) or 0), int(float(row.get("Qty", 0) or 0)))
+                open_buys.setdefault(symbol, []).append([
+                    float(row.get("Price", 0) or 0),
+                    int(float(row.get("Qty", 0) or 0)),
+                ])
             except (TypeError, ValueError):
                 pass
-            continue
-        value = row.get("PnL")
-        if value not in (None, ""):
+        elif side == "SELL":
+            pnl_value = row.get("PnL")
             try:
-                total += float(value)
-                found = True
+                pnl = float(pnl_value) if pnl_value not in (None, "") else None
             except (TypeError, ValueError):
-                pass
-        elif side == "SELL" and symbol in buys_by_symbol:
+                pnl = None
+
             try:
-                buy_price, qty = buys_by_symbol[symbol]
-                sell_price = float(row.get("Price", 0) or 0)
-                total += (sell_price - buy_price) * qty
-                found = True
+                quantity = int(float(row.get("Qty", 0) or 0))
+                sell_price = float(row.get("Sell At") or row.get("Price") or 0)
             except (TypeError, ValueError):
-                pass
-    return total if found else None
+                quantity = 0
+                sell_price = 0.0
+            remaining = quantity
+            calculated_pnl = 0.0
+            matched_quantity = 0
+            for buy in open_buys.get(symbol, []):
+                if remaining <= 0:
+                    break
+                matched = min(remaining, buy[1])
+                calculated_pnl += (sell_price - buy[0]) * matched
+                buy[1] -= matched
+                remaining -= matched
+                matched_quantity += matched
+            if pnl is None and quantity > 0 and matched_quantity == quantity:
+                pnl = calculated_pnl
+
+            if pnl is not None:
+                row["Summary PnL"] = pnl
+                total_pnl += pnl
+                has_pnl = True
+
+        enriched_rows.append(row)
+
+    return enriched_rows, total_pnl if has_pnl else None
+
+
+def _completed_pnl(rows):
+    return _summary_trade_rows(rows)[1]
 
 
 def _trade_report_summary(report_path):
@@ -1338,24 +1435,28 @@ def email_daily_trade_summary(run_context, reason):
     trading_date = run_context["started_at"].strftime("%Y-%m-%d")
     subject = f"[DAILY SUMMARY] {run_context['config_key']} {trading_date}"
     config_key = str(run_context["config_key"]).upper()
-    if config_key in {"SENSEXINTRA", "NIFTYINTRA"}:
+    tabular_summary_scripts = {
+        "SENSEXINTRA", "NIFTYINTRA", "SENSEXSUPPERBUY", "NIFTYSUPPERBUY",
+        "OILMINI", "GOLDMINI", "NATGASMINI",
+    }
+    if config_key in tabular_summary_scripts:
         rows = _trade_report_rows(report_path)
+        summary_rows, pnl = _summary_trade_rows(rows)
         body_lines = [
-            f"{run_context['config_key']} completed",
+            f"Daily trading summary: {run_context['config_key']}",
             f"Trading date: {trading_date}",
             f"Stop reason: {reason}",
         ]
-        pnl = _completed_pnl(rows)
         if pnl is not None:
             body_lines.append(f"Today PNL: {pnl:.2f}")
         elif not rows:
             body_lines.append("No completed live or paper CE/PE trade outcomes were recorded.")
         body_lines.append("")
-        body_lines.append(_trade_rows_text(rows, columns=DAILY_SUMMARY_COLUMNS))
+        body_lines.append(_trade_rows_text(summary_rows, columns=DAILY_SUMMARY_COLUMNS))
         body_lines.append("")
         body_lines.append(f"Excel report: {report_path.name}")
         body = "\n".join(body_lines)
-    elif config_key in {"320TRADE", "NIFTYSUPERBUY", "SENSEXSUPERBUY"}:
+    elif config_key == "320TRADE":
         body = (
             f"{run_context['config_key']} completed\n"
             f"Trading date: {trading_date}\n"
@@ -1382,32 +1483,38 @@ def email_daily_trade_summary(run_context, reason):
             body = f"{body}\n\nExecuted 3:20 CE/PE outcome:\n{extra_summary}"
 
     html_body = None
-    if config_key in {"SENSEXINTRA", "NIFTYINTRA"}:
-        rows = _trade_report_rows(report_path)
+    if config_key in tabular_summary_scripts:
         html_rows = "".join(
             "<tr>"
-            f"<td>{_extract_option_side(row.get('Symbol'))}</td>"
-            f"<td>{str(row.get('Side', '')).upper()}</td>"
-            f"<td>{_format_signal_time_short(row.get('Time'))}</td>"
-            f"<td>{row.get('Strike', '')}</td>"
-            f"<td>{_to_float_text(row.get('Price'))}</td>"
-            f"<td>{row.get('Reason', '')}</td>"
-            f"<td>{_to_int_text(row.get('Qty'))}</td>"
-            f"<td>{row.get('Order Placed', '')}</td>"
-            f"<td>{_to_float_text(row.get('Highest Price Observed') or row.get('Highest Price'))}</td>"
+            f"<td>{html_escape(str(_extract_option_side(row.get('Symbol'))))}</td>"
+            f"<td>{html_escape(str(row.get('Side', '')).upper())}</td>"
+            f"<td>{html_escape(_format_signal_time_short(row.get('Time')))}</td>"
+            f"<td>{html_escape(str(row.get('Strike', '') or ''))}</td>"
+            f"<td>{html_escape(_to_float_text(row.get('Price')))}</td>"
+            f"<td>{html_escape(str(row.get('Reason', '') or ''))}</td>"
+            f"<td>{html_escape(_to_int_text(row.get('Qty')))}</td>"
+            f"<td>{html_escape(_to_float_text(row.get('Summary PnL')) if row.get('Summary PnL') != '' else '')}</td>"
+            f"<td>{html_escape(str(row.get('Order Placed', '') or ''))}</td>"
+            f"<td>{html_escape(_to_float_text(row.get('Highest Price Observed') or row.get('Highest Price')))}</td>"
             "</tr>"
-            for row in rows
+            for row in summary_rows
         )
         html_body = (
             "<h2>Daily trading summary</h2>"
-            f"<p>{body.replace(chr(10), '<br>')}</p>"
+            f"<p>{html_escape(body).replace(chr(10), '<br>')}</p>"
             "<table border='1' cellpadding='4' cellspacing='0'>"
             "<tr><th>Side (CE/PE)</th><th>Action</th><th>Time</th><th>Strike</th>"
-            "<th>Price</th><th>Reason</th><th>Qty</th><th>Order Placed</th>"
+            "<th>Price</th><th>Reason</th><th>Qty</th><th>PnL</th><th>Order Placed</th>"
             "<th>Highest Price Observed</th></tr>"
             f"{html_rows}</table>"
         )
-    send_email_notification(subject, body, attachment_path=report_path, html_body=html_body)
+    send_email_notification(
+        subject,
+        body,
+        attachment_path=report_path,
+        html_body=html_body,
+        recipients=email_cfg.get("daily_summary_recipients"),
+    )
 
 
 def email_trade_signal(config_key, trade, report_path=None):
@@ -1626,9 +1733,9 @@ def process_scan_results(script_name, output, script_config=None):
         f"BUY signals ({len(buys)})",
         f"SELL signals ({len(sells)})",
     ]
-    for row in buys:
+    for row in results:
         body_lines.append(
-            f"BUY | {row.get('symbol', '')} | Date={row.get('date', '')} | "
+            f"{str(row.get('side', '')).upper()} | {row.get('symbol', '')} | Date={row.get('date', '')} | "
             f"Price={row.get('price', '')} | Supertrend={row.get('supertrend', '')} | "
             f"RSI={row.get('rsi', '')}"
         )
@@ -1642,7 +1749,7 @@ def process_scan_results(script_name, output, script_config=None):
         f"<td>{row.get('supertrend', '')}</td>"
         f"<td>{row.get('rsi', '')}</td>"  # Add RSI value
         "</tr>"
-        for row in buys
+        for row in results
     )
     html_body = (
         f"<h2>{subject}</h2>"

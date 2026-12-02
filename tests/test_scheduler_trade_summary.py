@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from openpyxl import Workbook
 
@@ -239,7 +239,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("Today PNL: 11120.00", body)
         self.assertIn(
             "Side (CE/PE) | Action | Time | Strike | Price | Reason | Qty | "
-            "Order Placed | Highest Price Observed",
+            "PnL | Order Placed | Highest Price Observed",
             body,
         )
         self.assertIn("CE | BUY | 09:59:03 | 82300", body)
@@ -248,7 +248,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("Today PNL: 11120.00", send_email.call_args.kwargs["html_body"])
 
     def test_320trade_keeps_its_previous_daily_summary_format(self):
-        script_names = ("320TRADE", "NIFTYSUPPERBUY", "SENSEXSUPPERBUY")
+        script_names = ("320TRADE",)
 
         with TemporaryDirectory() as temp_dir:
             with (
@@ -286,6 +286,158 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             self.assertIn("No completed live or paper CE/PE trade outcomes were recorded.", body)
             self.assertNotIn("Today PNL:", body)
 
+    def test_commodity_daily_summary_includes_pnl_table_and_attaches_workbook(self):
+        buy_signal = (
+            "[TRADE SIGNAL] Script=OILMINI Side=BUY Time=2026-11-18T16:00:00 "
+            "Symbol=CRUDEOILM-19Nov26-8000-CE Strike=8000 Price=50.00 "
+            "Qty=10 Reason=entry OrderPlaced=NO"
+        )
+        sell_signal = (
+            "[TRADE SIGNAL] Script=OILMINI Side=SELL Time=2026-11-18T16:10:00 "
+            "Symbol=CRUDEOILM-19Nov26-8000-CE Strike=8000 Price=80.00 "
+            "Reason=exit OrderPlaced=NO"
+        )
+        result = (
+            "[TRADE RESULT] Script=OILMINI Side=SELL Time=2026-11-18T16:10:00 "
+            "Symbol=CRUDEOILM-19Nov26-8000-CE Strike=8000 BuyAt=50.00 "
+            "SellAt=80.00 Qty=10 PnL=300 OrderPlaced=NO"
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(scheduler, "RUN_LOG_DIR", Path(temp_dir)),
+                patch.dict(
+                    scheduler.CONFIG["email_notifications"],
+                    {
+                        "enabled": True,
+                        "send_daily_summary_on_stop": True,
+                        "daily_summary_recipients": ["daily@example.com"],
+                    },
+                ),
+                patch.object(scheduler, "send_email_notification") as send_email,
+            ):
+                for line in (buy_signal, sell_signal):
+                    scheduler.process_trade_signal("OILMINI", line)
+                scheduler.process_trade_result("OILMINI", result)
+                scheduler.email_daily_trade_summary(
+                    {
+                        "config_key": "OILMINI",
+                        "started_at": datetime(2026, 11, 18, 15, 30),
+                    },
+                    "Trading window ended",
+                )
+
+            body = send_email.call_args.args[1]
+            self.assertIn("Today PNL: 300.00", body)
+            self.assertIn("Qty | PnL | Order Placed", body)
+            self.assertIn("CE | SELL | 16:10:00 | 8000 | 80.00 | exit | 10 | 300.00", body)
+            self.assertIn("<td>300.00</td>", send_email.call_args.kwargs["html_body"])
+            self.assertEqual(send_email.call_args.kwargs["recipients"], ["daily@example.com"])
+            report_path = send_email.call_args.kwargs["attachment_path"]
+            self.assertTrue(report_path.exists())
+            rows = scheduler._trade_report_rows(report_path)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[1]["PnL"], 300)
+
+    def test_superbuy_daily_summary_includes_completed_trade_pnl(self):
+        signals = [
+            (
+                "[TRADE SIGNAL] Script=SENSEXSupperBuy Side=BUY "
+                "Time=2026-11-18T09:59:03 Symbol=SENSEX-19Nov26-82300-CE "
+                "Strike=82300 Price=361.00 Qty=80 Reason=entry OrderPlaced=NO"
+            ),
+            (
+                "[TRADE SIGNAL] Script=SENSEXSupperBuy Side=SELL "
+                "Time=2026-11-18T10:30:09 Symbol=SENSEX-19Nov26-82300-CE "
+                "Strike=82300 Price=500.00 Qty=80 PnL=11120 "
+                "Reason=exit OrderPlaced=NO"
+            ),
+        ]
+
+        with TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(scheduler, "RUN_LOG_DIR", Path(temp_dir)),
+                patch.dict(
+                    scheduler.CONFIG["email_notifications"],
+                    {
+                        "enabled": True,
+                        "send_daily_summary_on_stop": True,
+                        "daily_summary_recipients": ["daily@example.com"],
+                    },
+                ),
+                patch.object(scheduler, "send_email_notification") as send_email,
+            ):
+                for signal in signals:
+                    scheduler.append_trade_to_report(
+                        "SENSEXSupperBuy", scheduler.parse_trade_signal(signal)
+                    )
+                scheduler.email_daily_trade_summary(
+                    {
+                        "config_key": "SENSEXSupperBuy",
+                        "started_at": datetime(2026, 11, 18, 9, 15),
+                    },
+                    "Script completed normally",
+                )
+
+        body = send_email.call_args.args[1]
+        self.assertIn("Today PNL: 11120.00", body)
+        self.assertIn("CE | SELL | 10:30:09 | 82300 | 500.00", body)
+        self.assertIn("11120.00 | NO", body)
+        self.assertIn("11120.00", send_email.call_args.kwargs["html_body"])
+
+    def test_completed_trade_result_does_not_duplicate_a_pnl_sell_signal(self):
+        symbol = "NATGASMINI-19Nov26-800-CE"
+        timestamp = scheduler.get_ist_time().isoformat(timespec="seconds")
+        sell_signal = (
+            f"[TRADE SIGNAL] Script=NATGASMINI Side=SELL Time={timestamp} "
+            f"Symbol={symbol} Strike=800 Price=80 Qty=10 PnL=300 "
+            "Reason=exit OrderPlaced=NO"
+        )
+        result = (
+            "[TRADE RESULT] Script=NATGASMINI Side=SELL "
+            f"Symbol={symbol} Strike=800 BuyAt=50 SellAt=80 PnL=300"
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            with patch.object(scheduler, "RUN_LOG_DIR", Path(temp_dir)):
+                scheduler.append_trade_to_report(
+                    "NATGASMINI", scheduler.parse_trade_signal(sell_signal)
+                )
+                scheduler.process_trade_result("NATGASMINI", result)
+
+            trade_date = datetime.fromisoformat(timestamp).strftime("%Y%m%d")
+            report_path = Path(temp_dir) / f"trades_NATGASMINI_{trade_date}.xlsx"
+            rows = scheduler._trade_report_rows(report_path)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["PnL"], 300)
+
+    def test_clean_script_exit_sends_normal_completion_summary(self):
+        process = Mock()
+        process.poll.return_value = 0
+        process.returncode = 0
+        run_context = {"config_key": "NIFTYIntra", "process": process}
+        running_processes = {"NIFTYIntra": run_context}
+        launch_logged = {"NIFTYIntra"}
+
+        with (
+            patch.object(scheduler, "stop_script") as stop_script,
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.handle_process_state_changes(
+                running_processes, launch_logged, {}
+            )
+
+        stop_script.assert_called_once_with(
+            run_context,
+            scheduler.SCRIPTS_SCHEDULE["NIFTYIntra"],
+            reason="Script completed normally",
+            terminate_process=False,
+        )
+        self.assertEqual(running_processes, {})
+        self.assertEqual(launch_logged, set())
+        send_email.assert_not_called()
+
     def test_daily_and_weekly_scan_emails_attach_formatted_excel_reports(self):
         scan_date = "2026-11-19"
         results = [
@@ -315,7 +467,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 patch.object(scheduler, "send_email_notification") as send_email,
             ):
                 for period, script_name in (
-                    ("daily", "SupperDayScan"),
+                    ("daily", "yfday"),
                     ("weekly", "SupperWeekScan"),
                 ):
                     output = (
@@ -332,9 +484,9 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 body = call.args[1]
                 self.assertIn("BUY signals (1)", body)
                 self.assertIn("ABC", body)
-                self.assertNotIn("XYZ", body)
+                self.assertIn("SELL | XYZ", body)
                 self.assertIn("ABC", call.kwargs["html_body"])
-                self.assertNotIn("XYZ", call.kwargs["html_body"])
+                self.assertIn("XYZ", call.kwargs["html_body"])
                 attachment_path = call.kwargs["attachment_path"]
                 self.assertTrue(attachment_path.exists())
                 self.assertEqual(attachment_path.name, f"{period}_scan_20261119.xlsx")
@@ -366,6 +518,13 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 finally:
                     workbook.close()
 
+    def test_yahoo_scanners_have_thirty_minute_run_windows(self):
+        config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
+
+        for script_name in ("yfday", "yfweek"):
+            self.assertEqual(scheduler.SCRIPTS_SCHEDULE[script_name]["run_time_end"], "23:30")
+            self.assertEqual(config_data["scripts"][script_name]["run_time_end"], "23:30")
+
     def test_sell_highest_price_is_parsed(self):
         signal = (
             "[TRADE SIGNAL] Script=OILMINI Side=SELL "
@@ -377,7 +536,12 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         trade = scheduler.parse_trade_signal(signal)
 
         self.assertEqual(trade["Highest Price Observed"], "92.40")
-        self.assertEqual(scheduler._trade_report_values(trade)[-1], 92.4)
+        self.assertEqual(
+            scheduler._trade_report_values(trade)[
+                scheduler.TRADE_REPORT_COLUMNS.index("Highest Price")
+            ],
+            92.4,
+        )
 
     def test_ten_point_milestone_requests_an_email(self):
         line = (

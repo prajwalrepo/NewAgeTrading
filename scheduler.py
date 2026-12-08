@@ -427,6 +427,28 @@ def send_email_notification(subject, body, attachment_path=None, html_body=None,
         logger.warning("[EMAIL] Skipping email; SMTP credentials are missing")
         return False
 
+    email_key = None
+    if str(subject).startswith("[DAILY SUMMARY]"):
+        recipient_key = tuple(str(recipient).strip().lower() for recipient in recipients)
+        email_key = (
+            subject,
+            body,
+            str(html_body or ""),
+            recipient_key,
+        )
+        now = time.monotonic()
+        with EMAIL_SEND_GUARD_LOCK:
+            previous_sent_at = EMAIL_SEND_GUARD.get(email_key)
+            expired_keys = [
+                key for key, sent_at in EMAIL_SEND_GUARD.items()
+                if now - sent_at >= 300
+            ]
+            for key in expired_keys:
+                EMAIL_SEND_GUARD.pop(key, None)
+            if previous_sent_at is not None:
+                logger.info("[EMAIL] Suppressed duplicate email: %s", subject)
+                return False
+
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = from_email
@@ -469,6 +491,9 @@ def send_email_notification(subject, body, attachment_path=None, html_body=None,
                 smtp.starttls()
                 smtp.login(smtp_username, smtp_password)
                 smtp.send_message(message)
+        if email_key is not None:
+            with EMAIL_SEND_GUARD_LOCK:
+                EMAIL_SEND_GUARD[email_key] = time.monotonic()
         logger.info(f"[EMAIL] Sent: {subject}")
         return True
     except KeyboardInterrupt:
@@ -734,6 +759,8 @@ DAILY_SUMMARY_COLUMNS = (
 TRADE_REPORT_LOCK = threading.Lock()
 PRICE_MILESTONE_EMAIL_GUARD = {}
 TRADE_EVENT_EMAIL_GUARD = {}
+EMAIL_SEND_GUARD = {}
+EMAIL_SEND_GUARD_LOCK = threading.Lock()
 
 
 def _initialize_trade_report_sheet(workbook):
@@ -1443,6 +1470,7 @@ def email_daily_trade_summary(run_context, reason):
         rows = _trade_report_rows(report_path)
         summary_rows, pnl = _summary_trade_rows(rows)
         body_lines = [
+            "## Daily trading summary",
             f"Daily trading summary: {run_context['config_key']}",
             f"Trading date: {trading_date}",
             f"Stop reason: {reason}",
@@ -1453,16 +1481,13 @@ def email_daily_trade_summary(run_context, reason):
             body_lines.append("No completed live or paper CE/PE trade outcomes were recorded.")
         body_lines.append("")
         body_lines.append(_trade_rows_text(summary_rows, columns=DAILY_SUMMARY_COLUMNS))
-        body_lines.append("")
-        body_lines.append(f"Excel report: {report_path.name}")
         body = "\n".join(body_lines)
     elif config_key == "320TRADE":
         body = (
             f"{run_context['config_key']} completed\n"
             f"Trading date: {trading_date}\n"
             f"Stop reason: {reason}\n"
-            "No completed live or paper CE/PE trade outcomes were recorded.\n"
-            f"Excel report: {report_path.name}"
+            "No completed live or paper CE/PE trade outcomes were recorded."
         )
     else:
         body = (
@@ -1473,8 +1498,7 @@ def email_daily_trade_summary(run_context, reason):
             f"Trade signals: {total}\n"
             f"Buy signals: {buys}\n"
             f"Sell signals: {sells}\n"
-            f"Orders placed: {orders_placed}\n"
-            f"Excel report: {report_path.name}"
+            f"Orders placed: {orders_placed}"
         )
 
     if str(run_context.get("config_key") or "").upper() == "320TRADE":
@@ -1501,7 +1525,10 @@ def email_daily_trade_summary(run_context, reason):
         )
         html_body = (
             "<h2>Daily trading summary</h2>"
-            f"<p>{html_escape(body).replace(chr(10), '<br>')}</p>"
+            f"<p><strong>Daily trading summary:</strong> {html_escape(str(run_context['config_key']))}<br>"
+            f"<strong>Trading date:</strong> {html_escape(trading_date)}<br>"
+            f"<strong>Stop reason:</strong> {html_escape(reason)}"
+            f"{('<br><strong>Today PNL:</strong> ' + html_escape(f'{pnl:.2f}') if pnl is not None else '')}</p>"
             "<table border='1' cellpadding='4' cellspacing='0'>"
             "<tr><th>Side (CE/PE)</th><th>Action</th><th>Time</th><th>Strike</th>"
             "<th>Price</th><th>Reason</th><th>Qty</th><th>PnL</th><th>Order Placed</th>"
@@ -1511,7 +1538,6 @@ def email_daily_trade_summary(run_context, reason):
     send_email_notification(
         subject,
         body,
-        attachment_path=report_path,
         html_body=html_body,
         recipients=email_cfg.get("daily_summary_recipients"),
     )

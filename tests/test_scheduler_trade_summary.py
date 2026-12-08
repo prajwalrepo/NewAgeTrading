@@ -63,6 +63,29 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             scheduler.DEFAULT_SMTP_USERNAME,
         )
 
+    def test_duplicate_email_send_is_suppressed(self):
+        scheduler.EMAIL_SEND_GUARD.clear()
+        with (
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {
+                    "enabled": True,
+                    "smtp_username": "gencinvestor@gmail.com",
+                    "smtp_password": "test-password",
+                    "from_email": "gencinvestor@gmail.com",
+                    "to_emails": ["recipient@example.com"],
+                },
+            ),
+            patch.object(scheduler.smtplib, "SMTP_SSL") as smtp_ssl,
+        ):
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            first = scheduler.send_email_notification("[DAILY SUMMARY] TEST 2026-12-07", "body")
+            second = scheduler.send_email_notification("[DAILY SUMMARY] TEST 2026-12-07", "body")
+
+        self.assertTrue(first)
+        self.assertFalse(second)
+        smtp.send_message.assert_called_once()
+
     def test_closed_position_does_not_block_a_new_entry(self):
         symbol = "CRUDEOILM-17Nov26-8000-CE"
         original_positions = OILMINI.positions
@@ -245,7 +268,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("CE | BUY | 09:59:03 | 82300", body)
         self.assertIn("CE | SELL | 10:30:09 | 82300 | 500", body)
         self.assertNotIn("Price milestones", body)
-        self.assertIn("Today PNL: 11120.00", send_email.call_args.kwargs["html_body"])
+        self.assertIn("<strong>Today PNL:</strong> 11120.00", send_email.call_args.kwargs["html_body"])
 
     def test_320trade_keeps_its_previous_daily_summary_format(self):
         script_names = ("320TRADE",)
@@ -286,7 +309,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             self.assertIn("No completed live or paper CE/PE trade outcomes were recorded.", body)
             self.assertNotIn("Today PNL:", body)
 
-    def test_commodity_daily_summary_includes_pnl_table_and_attaches_workbook(self):
+    def test_commodity_daily_summary_includes_pnl_table_without_attachment(self):
         buy_signal = (
             "[TRADE SIGNAL] Script=OILMINI Side=BUY Time=2026-11-18T16:00:00 "
             "Symbol=CRUDEOILM-19Nov26-8000-CE Strike=8000 Price=50.00 "
@@ -333,11 +356,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             self.assertIn("CE | SELL | 16:10:00 | 8000 | 80.00 | exit | 10 | 300.00", body)
             self.assertIn("<td>300.00</td>", send_email.call_args.kwargs["html_body"])
             self.assertEqual(send_email.call_args.kwargs["recipients"], ["daily@example.com"])
-            report_path = send_email.call_args.kwargs["attachment_path"]
-            self.assertTrue(report_path.exists())
-            rows = scheduler._trade_report_rows(report_path)
-            self.assertEqual(len(rows), 2)
-            self.assertEqual(rows[1]["PnL"], 300)
+            self.assertIsNone(send_email.call_args.kwargs.get("attachment_path"))
 
     def test_superbuy_daily_summary_includes_completed_trade_pnl(self):
         signals = [
@@ -384,6 +403,8 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("CE | SELL | 10:30:09 | 82300 | 500.00", body)
         self.assertIn("11120.00 | NO", body)
         self.assertIn("11120.00", send_email.call_args.kwargs["html_body"])
+        self.assertNotIn("Excel report:", body)
+        self.assertIsNone(send_email.call_args.kwargs.get("attachment_path"))
 
     def test_completed_trade_result_does_not_duplicate_a_pnl_sell_signal(self):
         symbol = "NATGASMINI-19Nov26-800-CE"

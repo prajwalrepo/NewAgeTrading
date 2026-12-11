@@ -8,8 +8,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 from openpyxl import Workbook
+import pandas as pd
 
 import OILMINI
+import NIFTYSupperBuy
+import SENSEXSupperBuy
 import scheduler
 
 
@@ -539,12 +542,12 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 finally:
                     workbook.close()
 
-    def test_yahoo_scanners_have_thirty_minute_run_windows(self):
+    def test_yahoo_scanners_run_from_ten_to_eleven_pm(self):
         config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
 
         for script_name in ("yfday", "yfweek"):
-            self.assertEqual(scheduler.SCRIPTS_SCHEDULE[script_name]["run_time_end"], "23:30")
-            self.assertEqual(config_data["scripts"][script_name]["run_time_end"], "23:30")
+            self.assertEqual(config_data["scripts"][script_name]["run_time_start"], "22:00")
+            self.assertEqual(config_data["scripts"][script_name]["run_time_end"], "23:00")
 
     def test_sell_highest_price_is_parsed(self):
         signal = (
@@ -587,9 +590,139 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("Quantity: 10", body)
         self.assertIn("Real order: No", body)
         html_body = send_email.call_args.kwargs["html_body"]
-        self.assertIn("<strong>+10.00 points</strong>", html_body)
+        self.assertIn(
+            '<strong style="color: #16803c;">+10.00 points</strong>',
+            html_body,
+        )
         self.assertIn("<td>70.00</td>", html_body)
         self.assertNotIn("<strong>70.00</strong>", html_body)
+
+    def test_milestone_email_highlights_positive_and_negative_point_moves(self):
+        base = {
+            "Script": "NIFTYSupperBuy",
+            "Time": "2026-12-11T09:34:00",
+            "Side": "CE",
+            "Strike": "26000",
+            "Entry": "100.00",
+            "Price": "115.00",
+            "Qty": "65",
+            "Order Placed": "NO",
+        }
+
+        _, positive_html = scheduler._build_price_milestone_content(
+            {**base, "Move": "+15", "Direction": "UP"}
+        )
+        _, negative_html = scheduler._build_price_milestone_content(
+            {**base, "Move": "-15", "Direction": "DOWN"}
+        )
+
+        self.assertIn(
+            '<strong style="color: #16803c;">+15.00 points</strong>',
+            positive_html,
+        )
+        self.assertIn(
+            '<strong style="color: #c62828;">-15.00 points</strong>',
+            negative_html,
+        )
+
+    def test_next_option_candle_warning_checks_only_the_first_closed_candle(self):
+        signal_time = pd.Timestamp("2026-12-11 09:30:00")
+        frame = pd.DataFrame(
+            [
+                {"date": signal_time, "open": 100.0, "close": 105.0},
+                {"date": signal_time + pd.Timedelta(minutes=2), "open": 105.0, "close": 102.0},
+                {"date": signal_time + pd.Timedelta(minutes=4), "open": 102.0, "close": 99.0},
+            ]
+        )
+        position = {
+            "entry_signal_candle_time": str(signal_time),
+            "next_candle_warning_checked": False,
+        }
+
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                position_copy = dict(position)
+                self.assertIsNone(
+                    strategy._check_next_candle_warning(
+                        position_copy, frame.iloc[:1]
+                    )
+                )
+                self.assertFalse(position_copy["next_candle_warning_checked"])
+
+                warning = strategy._check_next_candle_warning(position_copy, frame)
+
+                self.assertEqual(
+                    warning,
+                    {
+                        "time": (
+                            signal_time + pd.Timedelta(minutes=2)
+                        ).isoformat(),
+                        "open": 105.0,
+                        "close": 102.0,
+                    },
+                )
+                self.assertTrue(position_copy["next_candle_warning_checked"])
+                self.assertIsNone(
+                    strategy._check_next_candle_warning(position_copy, frame)
+                )
+
+    def test_next_option_candle_warning_is_suppressed_for_green_and_doji(self):
+        signal_time = pd.Timestamp("2026-12-11 09:30:00")
+        for close in (106.0, 105.0):
+            frame = pd.DataFrame(
+                [
+                    {"date": signal_time, "open": 100.0, "close": 105.0},
+                    {
+                        "date": signal_time + pd.Timedelta(minutes=2),
+                        "open": 105.0,
+                        "close": close,
+                    },
+                ]
+            )
+            for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+                with self.subTest(strategy=strategy.__name__, close=close):
+                    position = {
+                        "entry_signal_candle_time": str(signal_time),
+                        "next_candle_warning_checked": False,
+                    }
+
+                    self.assertIsNone(
+                        strategy._check_next_candle_warning(position, frame)
+                    )
+                    self.assertTrue(position["next_candle_warning_checked"])
+
+    def test_next_candle_warning_sends_one_red_warning_email(self):
+        line = (
+            "[NEXT CANDLE WARNING] Script=NIFTYSupperBuy "
+            "Time=2026-12-11T09:32:00 Symbol=NSE-NIFTY-26000-CE "
+            "Side=CE Strike=26000 Entry=100.00 Open=105.00 Close=102.00 "
+            "Qty=65 OrderPlaced=NO"
+        )
+        scheduler.NEXT_CANDLE_WARNING_EMAIL_GUARD.clear()
+        with (
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {"send_on_signals": True, "signal_recipients": ["alerts@example.com"]},
+            ),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.process_next_candle_warning(
+                "NIFTYSupperBuy", line, script_config={"send_signal_emails": True}
+            )
+            scheduler.process_next_candle_warning(
+                "NIFTYSupperBuy", line, script_config={"send_signal_emails": True}
+            )
+
+        send_email.assert_called_once()
+        self.assertEqual(
+            send_email.call_args.args[0],
+            "[RED CANDLE WARNING] NIFTYSupperBuy CE 26000 at 2026-12-11T09:32:00",
+        )
+        self.assertIn("Next candle close: 102.00", send_email.call_args.args[1])
+        self.assertIn("Red candle warning", send_email.call_args.kwargs["html_body"])
+        self.assertEqual(
+            send_email.call_args.kwargs["recipients"], ["alerts@example.com"]
+        )
 
     def test_buy_email_has_standard_fields_and_bolds_only_signal(self):
         trade = scheduler.parse_trade_signal(

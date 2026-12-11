@@ -96,13 +96,13 @@
       "description": "NIFTY 2-minute Supertrend long-option strategy",
       "enabled": true,
       "run_days": ["MONDAY", "TUESDAY", "FRIDAY"],
-      "run_time_start": "09:15",
-      "run_time_end": "15:32",
+      "run_time_start": "09:30",
+      "run_time_end": "15:16",
       "api_delay_seconds": 0,
       "send_signal_emails": true,
-      "entry_window_start": "09:15",
+      "entry_window_start": "09:30",
       "entry_window_end": "15:10",
-      "run_end_time": "15:30",
+      "run_end_time": "15:15",
       "lot_size": 65,
       "milestone_points_by_side": {
         "CE": 15,
@@ -114,7 +114,7 @@
       "strike_step": 50,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Monday through Friday in paper-only mode. BUY confirmation uses two closed 2-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Monday, Tuesday, and Friday in paper-only mode from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. BUY confirmation uses two closed 2-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "SENSEXSupperBuy": {
@@ -122,13 +122,13 @@
       "description": "SENSEX 2-minute Supertrend long-option strategy",
       "enabled": true,
       "run_days": ["WEDNESDAY", "THURSDAY"],
-      "run_time_start": "09:15",
-      "run_time_end": "15:32",
+      "run_time_start": "09:30",
+      "run_time_end": "15:16",
       "api_delay_seconds": 0,
       "send_signal_emails": true,
-      "entry_window_start": "09:15",
+      "entry_window_start": "09:30",
       "entry_window_end": "15:10",
-      "run_end_time": "15:30",
+      "run_end_time": "15:15",
       "lot_size": 20,
       "milestone_points_by_side": {
         "CE": 20,
@@ -140,13 +140,13 @@
       "strike_step": 100,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Wednesday and Thursday in paper-only mode. Milestone emails trigger every 20 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Wednesday and Thursday in paper-only mode from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. Milestone emails trigger every 20 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "320trade": {
       "script_name": "320trade.py",
       "description": "Expiry-day 3:20 ITM CE+PE Strategy",
-      "enabled": true,
+      "enabled": false,
       "run_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
       "run_time_start": "15:15",
       "run_time_end": "15:30",
@@ -223,26 +223,26 @@
       "description": "Yahoo Finance daily-candle Supertrend scanner",
       "enabled": true,
       "run_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
-      "run_time_start": "23:00",
-      "run_time_end": "23:30",
+      "run_time_start": "22:00",
+      "run_time_end": "23:00",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
       "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs on weekdays starting at 23:00 IST with up to 30 minutes to scan the standalone yfday 350-stock watchlist using Yahoo Finance 1-day candles. Sends a BUY/SELL email and Excel report, including empty scans."
+      "notes": "Runs on weekdays from 22:00 to 23:00 IST, at most once per window. Scheduler output is saved in logs/script_runs. Scans the standalone yfday watchlist using Yahoo Finance 1-day candles and sends a BUY/SELL email and Excel report, including empty scans."
     },
     "yfweek": {
       "script_name": "yfweek.py",
       "description": "Yahoo Finance weekly-candle Supertrend scanner",
       "enabled": true,
       "run_days": ["FRIDAY"],
-      "run_time_start": "23:00",
-      "run_time_end": "23:30",
+      "run_time_start": "22:00",
+      "run_time_end": "23:00",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
       "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs Friday starting at 23:00 IST with up to 30 minutes to scan the standalone yfweek 2406-stock watchlist using Yahoo Finance 1-week candles. Sends a BUY/SELL email and Excel report, including empty scans."
+      "notes": "Runs Friday from 22:00 to 23:00 IST, at most once per window. Scheduler output is saved in logs/script_runs. Scans the standalone yfweek watchlist using Yahoo Finance 1-week candles and sends a BUY/SELL email and Excel report, including empty scans."
     }
   },
 

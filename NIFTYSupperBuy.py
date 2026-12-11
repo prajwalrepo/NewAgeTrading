@@ -727,6 +727,13 @@ def _monitor_position(api, config, position, option_frame, dry_run):
     _, direction = supertrend(option_frame, config["atr_period"], config["factor"])
     if len(direction) < 1:
         return False
+    warning_was_checked = position.get("next_candle_warning_checked", False)
+    warning_candle = _check_next_candle_warning(position, option_frame)
+    if position.get("next_candle_warning_checked", False) != warning_was_checked:
+        if config["enable_actual_trade"] and not dry_run and not position.get("paper_only", False):
+            _save_live_state(config, position)
+        if warning_candle:
+            _emit_next_candle_warning(config, position, warning_candle)
     option_price = float(option_frame["close"].iloc[-1])
     entry_price = float(position["entry_price"])
     quantity = int(position["qty"])
@@ -841,6 +848,48 @@ def _milestone_step(config, side):
     return int(config["milestone_points_by_side"][side])
 
 
+def _check_next_candle_warning(position, option_frame):
+    if position.get("next_candle_warning_checked") or option_frame.empty:
+        return None
+
+    signal_candle_time = position.get("entry_signal_candle_time")
+    if not signal_candle_time:
+        return None
+
+    signal_time = pd.Timestamp(signal_candle_time)
+    later_candles = option_frame[
+        pd.to_datetime(option_frame["date"]) > signal_time
+    ]
+    if later_candles.empty:
+        return None
+
+    candle = later_candles.iloc[0]
+    position["next_candle_warning_checked"] = True
+    open_price = float(candle["open"])
+    close_price = float(candle["close"])
+    if close_price >= open_price:
+        return None
+
+    return {
+        "time": pd.Timestamp(candle["date"]).isoformat(),
+        "open": open_price,
+        "close": close_price,
+    }
+
+
+def _emit_next_candle_warning(config, position, candle):
+    _log(
+        config,
+        f"[NEXT CANDLE WARNING] Script={config['script_name']} "
+        f"Time={candle['time']} Symbol={position['candle_symbol']} "
+        f"Side={position['side']} Strike={position.get('strike', 'NA')} "
+        f"Entry={float(position['entry_price']):.2f} "
+        f"Open={candle['open']:.2f} Close={candle['close']:.2f} "
+        f"Qty={int(position['qty'])} "
+        f"OrderPlaced={'NO' if position.get('paper_only', False) else 'YES'}",
+    )
+
+
 def _make_live_position(config, live_record, prior_state=None):
     contract = _contract_from_order(config, live_record["order_symbol"])
     if contract is None:
@@ -879,6 +928,8 @@ def _make_live_position(config, live_record, prior_state=None):
             "milestone_peak_price",
             "next_drawdown_milestone",
             "sell_alert_sent",
+            "entry_signal_candle_time",
+            "next_candle_warning_checked",
         ):
             if key in prior_state:
                 position[key] = prior_state[key]
@@ -1192,6 +1243,8 @@ def run_strategy(config, dry_run=False):
                         "milestone_peak_price": fill_price,
                         "next_drawdown_milestone": _milestone_step(config, contract["side"]),
                         "entry_time": _now_ist(config).isoformat(),
+                        "entry_signal_candle_time": candidate["signal_time"],
+                        "next_candle_warning_checked": False,
                         "sell_alert_sent": False,
                         "monitorable": True,
                         "paper_only": paper,

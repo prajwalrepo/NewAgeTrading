@@ -746,6 +746,13 @@ PRICE_MILESTONE_FIELDS = (
 PRICE_MILESTONE_FIELD_PATTERN = re.compile(
     r"(?:^|\s)(" + "|".join(PRICE_MILESTONE_FIELDS) + r")="
 )
+NEXT_CANDLE_WARNING_FIELDS = (
+    "Script", "Time", "Symbol", "Side", "Strike", "Entry", "Open", "Close",
+    "Qty", "OrderPlaced",
+)
+NEXT_CANDLE_WARNING_FIELD_PATTERN = re.compile(
+    r"(?:^|\s)(" + "|".join(NEXT_CANDLE_WARNING_FIELDS) + r")="
+)
 BASE_TRADE_REPORT_COLUMNS = (
     "Script", "Side", "Time", "Symbol", "Strike", "Price", "Reason", "Lots",
     "Lot Size", "Qty", "Order Placed",
@@ -758,6 +765,7 @@ DAILY_SUMMARY_COLUMNS = (
 )
 TRADE_REPORT_LOCK = threading.Lock()
 PRICE_MILESTONE_EMAIL_GUARD = {}
+NEXT_CANDLE_WARNING_EMAIL_GUARD = {}
 TRADE_EVENT_EMAIL_GUARD = {}
 EMAIL_SEND_GUARD = {}
 EMAIL_SEND_GUARD_LOCK = threading.Lock()
@@ -849,6 +857,28 @@ def parse_price_milestone(line):
         "Direction": fields["Direction"].upper(),
         "Peak": fields.get("Peak", ""),
     }
+
+
+def parse_next_candle_warning(line):
+    """Parse a red next-option-candle warning emitted by a SuperBuy strategy."""
+    if "[NEXT CANDLE WARNING]" not in line:
+        return None
+
+    matches = list(NEXT_CANDLE_WARNING_FIELD_PATTERN.finditer(line))
+    fields = {}
+    for index, match in enumerate(matches):
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(line)
+        fields[match.group(1)] = line[start:end].strip()
+
+    if any(not fields.get(field) for field in NEXT_CANDLE_WARNING_FIELDS):
+        return None
+    if fields["OrderPlaced"].upper() not in {"YES", "NO"}:
+        return None
+
+    warning = {field: fields[field] for field in NEXT_CANDLE_WARNING_FIELDS[:-1]}
+    warning["Order Placed"] = fields["OrderPlaced"].upper()
+    return warning
 
 
 def _extract_option_side(symbol):
@@ -1000,17 +1030,23 @@ def _build_price_milestone_content(milestone):
     script_name = _format_script_display_name(milestone.get("Script"))
     real_order_text = "Yes" if milestone.get("Order Placed", "NO") == "YES" else "No"
     move_raw = str(milestone.get("Move", "") or "")
-    move_text = _to_float_text(move_raw)
     try:
-        action = "BUY" if float(move_raw) >= 0 else "SELL"
+        move_value = float(move_raw)
     except (TypeError, ValueError):
+        move_value = None
+
+    if move_value is None:
+        move_text = _to_float_text(move_raw)
         action = "BUY"
-    if move_raw.startswith("+"):
-        move_text = f"+{_to_float_text(abs(float(move_raw)))}"
-    elif move_raw.startswith("-"):
-        move_text = f"-{_to_float_text(abs(float(move_raw)))}"
-    elif not move_raw.startswith("+"):
-        move_text = f"+{move_text}" if action == "BUY" else f"-{move_text}"
+        move_color = "#666666"
+    else:
+        move_text = f"{move_value:+.2f}"
+        action = "BUY" if move_value >= 0 else "SELL"
+        move_color = "#16803c" if move_value > 0 else "#c62828" if move_value < 0 else "#666666"
+    move_html = (
+        f'<strong style="color: {move_color};">'
+        f'{html_escape(move_text)} points</strong>'
+    )
 
     lines = [
         f"Script name: {script_name}",
@@ -1036,7 +1072,49 @@ def _build_price_milestone_content(milestone):
         f"<tr><td>Signal</td><td>{action}</td></tr>",
         f"<tr><td>Quantity</td><td>{_to_int_text(milestone.get('Qty'))}</td></tr>",
         f"<tr><td>Real order</td><td>{real_order_text}</td></tr>",
-        f"<tr><td>Price move</td><td>{move_text} points</td></tr>",
+        f"<tr><td>Price move</td><td>{move_html}</td></tr>",
+        "</table>",
+    ]
+    return "\n".join(lines), "\n".join(html_lines)
+
+
+def _build_next_candle_warning_subject(warning):
+    return (
+        f"[RED CANDLE WARNING] {warning['Script']} {warning['Side']} "
+        f"{warning['Strike']} at {warning['Time']}"
+    )
+
+
+def _build_next_candle_warning_content(warning):
+    script_name = _format_script_display_name(warning["Script"])
+    real_order_text = "Yes" if warning["Order Placed"] == "YES" else "No"
+    lines = [
+        "The first closed 2-minute option candle after the BUY confirmation closed red.",
+        f"Script name: {script_name}",
+        f"Time: {warning['Time']}",
+        f"Symbol: {warning['Symbol']}",
+        f"Side: {warning['Side']}",
+        f"Strike: {warning['Strike']}",
+        f"Entry: {_to_float_text(warning['Entry'])}",
+        f"Next candle open: {_to_float_text(warning['Open'])}",
+        f"Next candle close: {_to_float_text(warning['Close'])}",
+        f"Quantity: {_to_int_text(warning['Qty'])}",
+        f"Real order: {real_order_text}",
+    ]
+    html_lines = [
+        "<p><strong style='color: #c62828;'>Red candle warning</strong>: "
+        "the first closed 2-minute option candle after the BUY confirmation closed red.</p>",
+        "<table>",
+        f"<tr><td>Script name</td><td>{html_escape(script_name)}</td></tr>",
+        f"<tr><td>Time</td><td>{html_escape(warning['Time'])}</td></tr>",
+        f"<tr><td>Symbol</td><td>{html_escape(warning['Symbol'])}</td></tr>",
+        f"<tr><td>Side</td><td>{html_escape(warning['Side'])}</td></tr>",
+        f"<tr><td>Strike</td><td>{html_escape(warning['Strike'])}</td></tr>",
+        f"<tr><td>Entry</td><td>{html_escape(_to_float_text(warning['Entry']))}</td></tr>",
+        f"<tr><td>Next candle open</td><td>{html_escape(_to_float_text(warning['Open']))}</td></tr>",
+        f"<tr><td>Next candle close</td><td>{html_escape(_to_float_text(warning['Close']))}</td></tr>",
+        f"<tr><td>Quantity</td><td>{html_escape(_to_int_text(warning['Qty']))}</td></tr>",
+        f"<tr><td>Real order</td><td>{real_order_text}</td></tr>",
         "</table>",
     ]
     return "\n".join(lines), "\n".join(html_lines)
@@ -1615,6 +1693,35 @@ def process_price_milestone(config_key, output_line, script_config=None):
     send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
 
 
+def process_next_candle_warning(config_key, output_line, script_config=None):
+    """Email one red next-candle warning while suppressing duplicate output."""
+    warning = parse_next_candle_warning(output_line)
+    if warning is None:
+        return
+
+    send_on_signals = CONFIG.get("email_notifications", {}).get("send_on_signals", False)
+    script_emails_enabled = not script_config or script_config.get("send_signal_emails", True)
+    if not send_on_signals or not script_emails_enabled:
+        return
+
+    dedupe_key = (
+        warning["Script"].upper(),
+        warning["Symbol"],
+        warning["Time"],
+    )
+    if NEXT_CANDLE_WARNING_EMAIL_GUARD.get(dedupe_key):
+        return
+    NEXT_CANDLE_WARNING_EMAIL_GUARD[dedupe_key] = True
+    if len(NEXT_CANDLE_WARNING_EMAIL_GUARD) > 5000:
+        for old_key in list(NEXT_CANDLE_WARNING_EMAIL_GUARD.keys())[:1000]:
+            NEXT_CANDLE_WARNING_EMAIL_GUARD.pop(old_key, None)
+
+    subject = _build_next_candle_warning_subject(warning)
+    body, html_body = _build_next_candle_warning_content(warning)
+    recipients = CONFIG.get("email_notifications", {}).get("signal_recipients")
+    send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
+
+
 def process_trade_result(config_key, output_line, script_config=None):
     """Normalize a [TRADE RESULT] line and route it through the trade report/email path."""
     if "[TRADE RESULT]" not in output_line:
@@ -1680,6 +1787,7 @@ def capture_script_output(config_key, process, run_log_path, run_context, script
                     script_log_handle.flush()
                     process_trade_signal(config_key, output, script_config)
                     process_price_milestone(config_key, output, script_config)
+                    process_next_candle_warning(config_key, output, script_config)
                     process_trade_result(config_key, output, script_config)
                     process_order_confirmation(config_key, output, script_config)
                     process_scan_results(config_key, output, script_config)

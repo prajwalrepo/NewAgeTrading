@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -220,7 +220,7 @@ def yahoo_symbol(symbol: str) -> str:
 def fetch_history(symbol: str, period: str, retries: int = 2):
     interval = "1wk" if period == "weekly" else "1d"
     history_days = MAX_HISTORY_DAYS if period == "daily" else 180
-    end = datetime.now()
+    end = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
     start = end - timedelta(days=history_days)
 
     for attempt in range(retries + 1):
@@ -347,7 +347,9 @@ def main():
         flush=True,
     )
     results = scan_supertrend(symbols, args.period, max(args.delay, 0.0))
-    trading_date = datetime.now().date().isoformat()
+    trading_date = datetime.now(
+        timezone(timedelta(hours=5, minutes=30))
+    ).date().isoformat()
     print(
         f"[SCAN RESULTS] Script=yfday Period=daily "
         f"ScanDate={trading_date} Results={json.dumps(results, separators=(',', ':'))}",

@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -495,13 +495,32 @@ def calculate_supertrend(df: pd.DataFrame):
     return signal, last
 
 
-def calculate_rsi(series: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
-    delta = series.diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-    rs = gain / loss
-    rsi = 100 - (100 / (1 + rs))
-    return rsi
+def calculate_rsi(close: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
+    """Calculate Wilder RSI(14), matching the yfday scanner."""
+    values = pd.to_numeric(close, errors="coerce").to_numpy(dtype=float)
+    result = np.full(len(values), np.nan)
+    if period < 1 or len(values) <= period:
+        return pd.Series(result, index=close.index)
+
+    delta = np.diff(values)
+    gains = np.where(delta > 0, delta, 0.0)
+    losses = np.where(delta < 0, -delta, 0.0)
+
+    avg_gain = np.mean(gains[:period])
+    avg_loss = np.mean(losses[:period])
+
+    for index in range(period, len(values)):
+        gain = gains[index - 1]
+        loss = losses[index - 1]
+        avg_gain = (avg_gain * (period - 1) + gain) / period
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+        if avg_loss == 0:
+            result[index] = 100.0
+        else:
+            rs = avg_gain / avg_loss
+            result[index] = 100.0 - (100.0 / (1.0 + rs))
+
+    return pd.Series(result, index=close.index)
 
 
 def yahoo_symbol(symbol: str) -> str:
@@ -514,7 +533,7 @@ def yahoo_symbol(symbol: str) -> str:
 def fetch_history(symbol: str, period: str, retries: int = 2):
     interval = "1wk" if period == "weekly" else "1d"
     history_days = MAX_HISTORY_DAYS if period == "weekly" else 120
-    end = datetime.now()
+    end = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
     start = end - timedelta(days=history_days)
 
     for attempt in range(retries + 1):
@@ -639,7 +658,9 @@ def main():
         flush=True,
     )
     results = scan_supertrend(symbols, args.period, max(args.delay, 0.0))
-    trading_date = datetime.now().date().isoformat()
+    trading_date = datetime.now(
+        timezone(timedelta(hours=5, minutes=30))
+    ).date().isoformat()
     print(
         f"[SCAN RESULTS] Script=yfweek Period=weekly "
         f"ScanDate={trading_date} Results={json.dumps(results, separators=(',', ':'))}",

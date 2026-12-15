@@ -89,6 +89,35 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertFalse(second)
         smtp.send_message.assert_called_once()
 
+    def test_daily_summary_is_suppressed_when_body_changes_after_relaunch(self):
+        scheduler.EMAIL_SEND_GUARD.clear()
+        with (
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {
+                    "enabled": True,
+                    "smtp_username": "gencinvestor@gmail.com",
+                    "smtp_password": "test-password",
+                    "from_email": "gencinvestor@gmail.com",
+                    "to_emails": ["recipient@example.com"],
+                },
+            ),
+            patch.object(scheduler.smtplib, "SMTP_SSL") as smtp_ssl,
+        ):
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            first = scheduler.send_email_notification(
+                "[DAILY SUMMARY] OILMINI 2026-12-15",
+                "No trades",
+            )
+            second = scheduler.send_email_notification(
+                "[DAILY SUMMARY] OILMINI 2026-12-15",
+                "No trades; stop reason changed",
+            )
+
+        self.assertTrue(first)
+        self.assertFalse(second)
+        smtp.send_message.assert_called_once()
+
     def test_closed_position_does_not_block_a_new_entry(self):
         symbol = "CRUDEOILM-17Nov26-8000-CE"
         original_positions = OILMINI.positions
@@ -462,6 +491,42 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertEqual(launch_logged, set())
         send_email.assert_not_called()
 
+    def test_auth_failure_exit_zero_is_blocked_without_daily_summary(self):
+        process = Mock()
+        process.poll.return_value = 0
+        process.returncode = 0
+        run_context = {
+            "config_key": "OILMINI",
+            "process": process,
+            "recent_output": [
+                "[ERROR] Authentication failed: The rate limit for the Groww API has been exceeded.",
+                "[INFO] Script loaded in safe mode.",
+            ],
+        }
+        running_processes = {"OILMINI": run_context}
+        launch_logged = {"OILMINI"}
+        blocked_failures = {}
+
+        with (
+            patch.object(scheduler, "stop_script") as stop_script,
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.handle_process_state_changes(
+                running_processes, launch_logged, blocked_failures
+            )
+
+        stop_script.assert_called_once_with(
+            run_context,
+            scheduler.SCRIPTS_SCHEDULE["OILMINI"],
+            reason="Process exited unexpectedly",
+            terminate_process=False,
+        )
+        self.assertIn("OILMINI", blocked_failures)
+        self.assertEqual(running_processes, {})
+        self.assertEqual(launch_logged, set())
+        crash_email = send_email.call_args
+        self.assertTrue(crash_email.args[0].startswith("[SCRIPT CRASH]"))
+
     def test_daily_and_weekly_scan_emails_attach_formatted_excel_reports(self):
         scan_date = "2026-11-19"
         results = [
@@ -533,7 +598,11 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         sheet.cell(row=2, column=5).value.strftime("%Y-%m-%d"),
-                        scan_date,
+                        "2026-11-18",
+                    )
+                    self.assertEqual(
+                        sheet.cell(row=3, column=5).value.strftime("%Y-%m-%d"),
+                        "2026-11-18",
                     )
                     self.assertEqual(
                         sheet.cell(row=2, column=5).number_format,

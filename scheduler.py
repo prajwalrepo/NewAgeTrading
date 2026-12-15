@@ -432,8 +432,6 @@ def send_email_notification(subject, body, attachment_path=None, html_body=None,
         recipient_key = tuple(str(recipient).strip().lower() for recipient in recipients)
         email_key = (
             subject,
-            body,
-            str(html_body or ""),
             recipient_key,
         )
         now = time.monotonic()
@@ -441,7 +439,9 @@ def send_email_notification(subject, body, attachment_path=None, html_body=None,
             previous_sent_at = EMAIL_SEND_GUARD.get(email_key)
             expired_keys = [
                 key for key, sent_at in EMAIL_SEND_GUARD.items()
-                if now - sent_at >= 300
+                if now - sent_at >= (
+                    86400 if str(key[0]).startswith("[DAILY SUMMARY]") else 300
+                )
             ]
             for key in expired_keys:
                 EMAIL_SEND_GUARD.pop(key, None)
@@ -609,6 +609,38 @@ def handle_process_state_changes(running_processes, script_launch_logged, blocke
             continue
 
         returncode = process.returncode
+        failure_signature, failure_summary, is_fatal = classify_process_exit(run_context, returncode)
+
+        if is_fatal:
+            run_context["failure_signature"] = failure_signature
+            run_context["failure_summary"] = failure_summary
+            logger.error(f"[CRASH] {config_key} crashed (exit code: {returncode})")
+            stop_script(
+                run_context,
+                SCRIPTS_SCHEDULE[config_key],
+                reason="Process exited unexpectedly",
+                terminate_process=False,
+            )
+            crash_subject = f"[SCRIPT CRASH] {config_key}"
+            crash_body = (
+                f"Script: {config_key}\n"
+                f"Exit code: {returncode}\n"
+                f"Failure: {failure_summary}\n"
+                f"Stopped at: {get_ist_time().strftime('%Y-%m-%d %H:%M:%S IST')}"
+            )
+            recipients = CONFIG.get("email_notifications", {}).get("error_recipients")
+            send_email_notification(crash_subject, crash_body, recipients=recipients, high_priority=True)
+
+            del running_processes[config_key]
+            script_launch_logged.discard(config_key)
+            blocked_failures[config_key] = {
+                "signature": failure_signature,
+                "summary": failure_summary,
+                "blocked_at": get_ist_time(),
+            }
+            logger.error(f"[BLOCKED] {config_key} blocked for current run window: {failure_summary}")
+            continue
+
         if returncode == 0 and _is_scan_script(config_key, run_context.get("script_name", "")):
             logger.info(f"[COMPLETE] {config_key} completed normally")
             stop_script(
@@ -1838,9 +1870,12 @@ def process_scan_results(script_name, output, script_config=None):
     for row in results:
         if isinstance(row, dict):
             try:
-                generated_date = datetime.strptime(scan_date, "%Y-%m-%d")
+                generated_date = datetime.strptime(str(row.get("date", "") or ""), "%Y-%m-%d")
             except (TypeError, ValueError):
-                pass
+                try:
+                    generated_date = datetime.strptime(scan_date, "%Y-%m-%d")
+                except (TypeError, ValueError):
+                    generated_date = None
             sheet.append((
                 row.get("symbol", ""),
                 row.get("price", ""),

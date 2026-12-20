@@ -527,6 +527,38 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         crash_email = send_email.call_args
         self.assertTrue(crash_email.args[0].startswith("[SCRIPT CRASH]"))
 
+    def test_scan_email_is_skipped_when_no_buy_signals_exist(self):
+        output = (
+            "[SCAN RESULTS] Script=yfday Period=daily ScanDate=2026-12-18 "
+            'Results=[{"symbol":"ABC","side":"SELL","date":"2026-12-17","price":90,"supertrend":95}]'
+        )
+
+        with patch.object(scheduler, "send_email_notification") as send_email:
+            scheduler.process_scan_results(
+                "yfday",
+                output,
+                script_config={"send_signal_emails": True},
+            )
+
+        send_email.assert_not_called()
+
+    def test_scanner_stop_does_not_send_generic_daily_summary(self):
+        run_context = {
+            "config_key": "yfday",
+            "started_at": datetime(2026, 12, 18, 22, 0),
+            "daily_summary_email_sent": False,
+        }
+
+        with patch.object(scheduler, "send_email_notification") as send_email:
+            scheduler.email_daily_trade_summary(
+                run_context,
+                "Scanner completed normally",
+                {"send_daily_summary_on_stop": False},
+            )
+
+        send_email.assert_not_called()
+        self.assertFalse(run_context["daily_summary_email_sent"])
+
     def test_daily_and_weekly_scan_emails_attach_formatted_excel_reports(self):
         scan_date = "2026-11-19"
         results = [
@@ -573,9 +605,10 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 body = call.args[1]
                 self.assertIn("BUY signals (1)", body)
                 self.assertIn("ABC", body)
-                self.assertIn("SELL | XYZ", body)
+                self.assertNotIn("SELL | XYZ", body)
+                self.assertNotIn("XYZ", body)
                 self.assertIn("ABC", call.kwargs["html_body"])
-                self.assertIn("XYZ", call.kwargs["html_body"])
+                self.assertNotIn("XYZ", call.kwargs["html_body"])
                 attachment_path = call.kwargs["attachment_path"]
                 self.assertTrue(attachment_path.exists())
                 self.assertEqual(attachment_path.name, f"{period}_scan_20261119.xlsx")
@@ -592,16 +625,9 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                         tuple(cell.value for cell in sheet[2][:4]),
                         ("ABC", 100.5, 98.0, "BUY"),
                     )
-                    self.assertEqual(
-                        tuple(cell.value for cell in sheet[3][:4]),
-                        ("XYZ", 90.0, 95.0, "SELL"),
-                    )
+                    self.assertIsNone(sheet.cell(row=3, column=1).value)
                     self.assertEqual(
                         sheet.cell(row=2, column=5).value.strftime("%Y-%m-%d"),
-                        "2026-11-18",
-                    )
-                    self.assertEqual(
-                        sheet.cell(row=3, column=5).value.strftime("%Y-%m-%d"),
                         "2026-11-18",
                     )
                     self.assertEqual(
@@ -611,12 +637,14 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 finally:
                     workbook.close()
 
-    def test_yahoo_scanners_run_from_ten_to_eleven_pm(self):
+    def test_yahoo_scanner_schedules(self):
         config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
 
-        for script_name in ("yfday", "yfweek"):
-            self.assertEqual(config_data["scripts"][script_name]["run_time_start"], "22:00")
-            self.assertEqual(config_data["scripts"][script_name]["run_time_end"], "23:00")
+        self.assertEqual(config_data["scripts"]["yfday"]["run_time_start"], "22:00")
+        self.assertEqual(config_data["scripts"]["yfday"]["run_time_end"], "23:00")
+        self.assertEqual(config_data["scripts"]["yfweek"]["run_days"], ["SATURDAY"])
+        self.assertEqual(config_data["scripts"]["yfweek"]["run_time_start"], "08:00")
+        self.assertEqual(config_data["scripts"]["yfweek"]["run_time_end"], "08:30")
 
     def test_sell_highest_price_is_parsed(self):
         signal = (

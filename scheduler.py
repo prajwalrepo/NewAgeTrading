@@ -174,9 +174,9 @@ SCRIPTS_SCHEDULE = {
         "script_name": "yfweek.py",
         "description": "Weekly Yahoo Finance Supertrend scanner",
         "enabled": True,
-        "run_days": [DayOfWeek.FRIDAY],
-        "run_time_start": "23:00",
-        "run_time_end": "23:30",
+        "run_days": [DayOfWeek.SATURDAY],
+        "run_time_start": "08:00",
+        "run_time_end": "08:30",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
         "send_signal_emails": True,
@@ -547,7 +547,7 @@ def stop_script(run_context, script_config, reason, terminate_process=True):
     final_log_path = finalize_run_log(run_context, ended_at, reason, exit_code=exit_code)
     logger.info(f"[STOPPED] {run_context['config_key']} stopped | Reason={reason} | ExitCode={exit_code} | Log={final_log_path.name}")
     if reason not in {"Scheduler stopped by user", "Process exited unexpectedly"}:
-        email_daily_trade_summary(run_context, reason)
+        email_daily_trade_summary(run_context, reason, script_config)
     return exit_code
 
 
@@ -1552,10 +1552,12 @@ def _extract_320trade_summary(run_context):
     return "\n".join(summary_lines)
 
 
-def email_daily_trade_summary(run_context, reason):
+def email_daily_trade_summary(run_context, reason, script_config=None):
     """Send one daily workbook summary when a trading script stops."""
     email_cfg = CONFIG.get("email_notifications", {})
     if not email_cfg.get("enabled", False) or not email_cfg.get("send_daily_summary_on_stop", True):
+        return
+    if script_config is not None and not script_config.get("send_daily_summary_on_stop", True):
         return
     if run_context.get("daily_summary_email_sent"):
         return
@@ -1834,8 +1836,10 @@ def _is_scan_script(config_key, script_name=""):
 
 
 def process_scan_results(script_name, output, script_config=None):
-    """Parse scan output, create an Excel BUY/SELL report, and email it."""
+    """Parse scan output, create a BUY-only report, and email it."""
     if "[SCAN RESULTS]" not in output:
+        return
+    if script_config is not None and not script_config.get("send_signal_emails", True):
         return
 
     script_match = re.search(r"Script=([^\s]+)", output)
@@ -1858,7 +1862,9 @@ def process_scan_results(script_name, output, script_config=None):
     period = period_match.group(1).lower()
     scan_date = date_match.group(1)
     buys = [row for row in results if isinstance(row, dict) and str(row.get("side", "")).upper() == "BUY"]
-    sells = [row for row in results if isinstance(row, dict) and str(row.get("side", "")).upper() == "SELL"]
+    if not buys:
+        logger.info(f"[{script_name}] Scan completed with no BUY signals; skipping email")
+        return
 
     workbook = Workbook()
     sheet = workbook.active
@@ -1867,7 +1873,7 @@ def process_scan_results(script_name, output, script_config=None):
     for cell in sheet[1]:
         cell.font = Font(bold=True)
 
-    for row in results:
+    for row in buys:
         if isinstance(row, dict):
             try:
                 generated_date = datetime.strptime(str(row.get("date", "") or ""), "%Y-%m-%d")
@@ -1900,9 +1906,8 @@ def process_scan_results(script_name, output, script_config=None):
         subject,
         "",
         f"BUY signals ({len(buys)})",
-        f"SELL signals ({len(sells)})",
     ]
-    for row in results:
+    for row in buys:
         body_lines.append(
             f"{str(row.get('side', '')).upper()} | {row.get('symbol', '')} | Date={row.get('date', '')} | "
             f"Price={row.get('price', '')} | Supertrend={row.get('supertrend', '')} | "
@@ -1918,11 +1923,11 @@ def process_scan_results(script_name, output, script_config=None):
         f"<td>{row.get('supertrend', '')}</td>"
         f"<td>{row.get('rsi', '')}</td>"  # Add RSI value
         "</tr>"
-        for row in results
+        for row in buys
     )
     html_body = (
         f"<h2>{subject}</h2>"
-        f"<p>BUY signals: {len(buys)} | SELL signals: {len(sells)} | Total: {len(results)}</p>"
+        f"<p>BUY signals: {len(buys)} | Total: {len(buys)}</p>"
         "<table border='1' cellpadding='5' cellspacing='0'>"
         "<tr><th>Symbol</th><th>Side</th><th>Date</th><th>Price</th><th>Supertrend</th><th>RSI</th></tr>"
         f"{html_rows}</table>"

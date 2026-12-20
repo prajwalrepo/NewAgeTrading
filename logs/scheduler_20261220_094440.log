@@ -1,0 +1,25 @@
+2026-12-20 09:44:40,924 - INFO - [SCHEDULER] - [CONFIG] NIFTYSupperBuy.enabled overridden from None to True by scheduler_config.json
+2026-12-20 09:44:40,924 - INFO - [SCHEDULER] - [CONFIG] SENSEXSupperBuy.enabled overridden from None to True by scheduler_config.json
+2026-12-20 09:44:40,924 - INFO - [SCHEDULER] - [CONFIG] 320trade.enabled overridden from True to False by scheduler_config.json
+2026-12-20 09:44:40,924 - INFO - [SCHEDULER] - [CONFIG] OILMINI.enabled overridden from False to True by scheduler_config.json
+2026-12-20 09:44:40,924 - INFO - [SCHEDULER] - [CONFIG] GOLDMINI.enabled overridden from None to True by scheduler_config.json
+2026-12-20 09:44:40,924 - INFO - [SCHEDULER] - [CONFIG] Loaded scheduler settings from scheduler_config.json
+2026-12-20 09:44:40,925 - INFO - [SCHEDULER] - [LOG] Deleted 9 log file(s) older than 2 day(s)
+2026-12-20 09:44:40,925 - INFO - [SCHEDULER] - ================================================================================
+2026-12-20 09:44:40,925 - INFO - [SCHEDULER] - [SCHEDULER] Started at 2026-12-20 15:14:40 IST
+2026-12-20 09:44:40,925 - INFO - [SCHEDULER] - [MODE] LIVE
+2026-12-20 09:44:40,925 - INFO - [SCHEDULER] - [SCRIPTS] 12 scripts configured
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - NIFTYIntra: DISABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - SENSEXINTRA: DISABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - 320trade: DISABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - OILMINI: ENABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - NATGASMINI: ENABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - SupperWeekScan: DISABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - SupperDayScan: DISABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - yfday: ENABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - yfweek: ENABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - NIFTYSupperBuy: ENABLED
+2026-12-20 09:44:40,926 - INFO - [SCHEDULER] -   - SENSEXSupperBuy: ENABLED
+2026-12-20 09:44:40,927 - INFO - [SCHEDULER] -   - GOLDMINI: ENABLED
+2026-12-20 09:44:40,927 - WARNING - [SCHEDULER] - [EMAIL] Scheduler startup email skipped; SMTP credentials are not configured
+2026-12-20 09:44:40,927 - INFO - [SCHEDULER] - ================================================================================

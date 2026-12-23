@@ -942,6 +942,25 @@ def _format_script_display_name(script_name):
     return name
 
 
+def _superbuy_instrument(script_name):
+    normalized = re.sub(r"[^A-Z]", "", str(script_name or "").upper())
+    if normalized == "SENSEXSUPPERBUY":
+        return "SENSEX"
+    if normalized == "NIFTYSUPPERBUY":
+        return "NIFTY"
+    return None
+
+
+def _add_superbuy_email_heading(script_name, title, html_body):
+    if _superbuy_instrument(script_name) is None:
+        return html_body
+    heading = html_escape(title)
+    return (
+        f'<h1 style="font-size: 24px; font-weight: 700;">{heading}</h1>\n'
+        f"{html_body}"
+    )
+
+
 def _to_float_text(value):
     try:
         return f"{float(value):.2f}"
@@ -966,6 +985,12 @@ def _to_int_text(value):
 
 
 def _build_trade_email_subject(trade):
+    instrument = _superbuy_instrument(trade.get("Script"))
+    if instrument:
+        side = _extract_option_side(trade.get("Symbol"))
+        action = trade.get("Side", "NA").upper()
+        return f"{instrument} {trade.get('Strike', 'NA')} {side} {action}"
+
     live_prefix = "LIVE TRADE" if trade.get("Order Placed", "NO") == "YES" else "PAPER TRADE"
     script_name = _format_script_display_name(trade.get("Script"))
     side = _extract_option_side(trade.get("Symbol"))
@@ -1045,6 +1070,17 @@ def _build_trade_email_content(trade):
 
 
 def _build_price_milestone_subject(milestone):
+    instrument = _superbuy_instrument(milestone.get("Script"))
+    if instrument:
+        try:
+            move_text = f"{float(milestone.get('Move')):+g}"
+        except (TypeError, ValueError):
+            move_text = str(milestone.get("Move") or "")
+        return (
+            f"{instrument} {milestone.get('Side')} {milestone.get('Strike')} "
+            f"Moved ({move_text})"
+        )
+
     move_text = _to_float_text(milestone.get("Move"))
     direction = milestone.get("Direction", "NA")
     try:
@@ -1660,6 +1696,7 @@ def email_trade_signal(config_key, trade, report_path=None):
     _ = config_key
     subject = _build_trade_email_subject(trade)
     body, html_body = _build_trade_email_content(trade)
+    html_body = _add_superbuy_email_heading(trade.get("Script"), subject, html_body)
     recipients = CONFIG.get("email_notifications", {}).get("signal_recipients")
     send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
 
@@ -1723,6 +1760,7 @@ def process_price_milestone(config_key, output_line, script_config=None):
 
     subject = _build_price_milestone_subject(milestone)
     body, html_body = _build_price_milestone_content(milestone)
+    html_body = _add_superbuy_email_heading(milestone.get("Script"), subject, html_body)
     recipients = CONFIG.get("email_notifications", {}).get("signal_recipients")
     send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
 

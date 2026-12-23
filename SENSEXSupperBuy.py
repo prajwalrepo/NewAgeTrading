@@ -1,4 +1,4 @@
-"""SENSEX two-minute Supertrend long-option strategy."""
+"""SENSEX one-minute Supertrend long-option strategy."""
 
 import json
 import math
@@ -13,8 +13,8 @@ import pandas as pd
 from growwapi import GrowwAPI
 
 
-INTERVAL_MINUTES = 2
-INTERVAL_NAME = "2minute"
+INTERVAL_MINUTES = 1
+INTERVAL_NAME = "1minute"
 
 
 def _load_expiries(instrument):
@@ -990,7 +990,7 @@ def run_strategy(config, dry_run=False):
     _, expiry, order_expiry = _nearest_expiry_pair(config, _now_ist(config))
     _log(
         config,
-        f"[STARTED] {config['script_name']} interval=2M expiry={expiry} "
+        f"[STARTED] {config['script_name']} interval=1M expiry={expiry} "
         f"mode={'PAPER' if dry_run or not config['enable_actual_trade'] else 'LIVE'} "
         f"allocation={float(config['allocation_per_trade']):.2f}",
     )
@@ -1259,7 +1259,7 @@ def run_strategy(config, dry_run=False):
                         "BUY",
                         contract,
                         fill_price,
-                        "2-minute option Supertrend BUY confirmed on two closed candles"
+                        "1-minute option Supertrend BUY confirmed on two closed candles"
                         + ("; PAPER" if paper else f"; OrderID={order_id}"),
                         order_placed,
                         quantity,

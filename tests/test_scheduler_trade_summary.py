@@ -839,6 +839,50 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("<strong>BUY</strong>", html_body)
         self.assertNotIn("<strong>7.00</strong>", html_body)
 
+    def test_superbuy_email_uses_compact_subject_and_large_bold_heading(self):
+        trade = scheduler.parse_trade_signal(
+            "[TRADE SIGNAL] Script=SENSEXSupperBuy Side=BUY "
+            "Time=2026-12-23T14:19:04 Symbol=SENSEX-24Dec26-82900-CE "
+            "Strike=82900 Price=20.00 Qty=20 OrderPlaced=YES Reason=entry"
+        )
+        with patch.object(scheduler, "send_email_notification") as send_email:
+            scheduler.email_trade_signal("SENSEXSUPPERBUY", trade)
+
+        subject, body = send_email.call_args.args[:2]
+        self.assertEqual(subject, "SENSEX 82900 CE BUY")
+        self.assertIn("Script name: SENSEXSupperBuy", body)
+        html_body = send_email.call_args.kwargs["html_body"]
+        self.assertIn(
+            '<h1 style="font-size: 24px; font-weight: 700;">SENSEX 82900 CE BUY</h1>',
+            html_body,
+        )
+        self.assertIn("<tr><td>Script name</td><td>SENSEXSupperBuy</td></tr>", html_body)
+
+    def test_superbuy_price_move_subject_uses_compact_instrument_label(self):
+        line = (
+            "[PRICE MILESTONE] Script=NIFTYSupperBuy Time=2026-12-23T14:19:04 "
+            "Symbol=NIFTY-29Dec26-26000-CE Side=CE Strike=26000 "
+            "Entry=100.00 Price=110.00 Qty=65 OrderPlaced=YES "
+            "Move=+10.00 Direction=UP"
+        )
+        with (
+            patch.dict(scheduler.CONFIG["email_notifications"], {"send_on_signals": True}),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.process_price_milestone(
+                "NIFTYSUPPERBUY", line, script_config={"send_signal_emails": True}
+            )
+
+        subject, body = send_email.call_args.args[:2]
+        self.assertEqual(subject, "NIFTY CE 26000 Moved (+10)")
+        self.assertIn("Script name: NIFTYSupperBuy", body)
+        self.assertIn("Price move: +10.00 points", body)
+        self.assertIn(
+            '<h1 style="font-size: 24px; font-weight: 700;">'
+            "NIFTY CE 26000 Moved (+10)</h1>",
+            send_email.call_args.kwargs["html_body"],
+        )
+
     def test_sell_email_uses_sell_price_and_includes_sell_details(self):
         trade = scheduler.parse_trade_signal(
             "[TRADE SIGNAL] Script=NIFTYIntra Side=SELL "

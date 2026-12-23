@@ -93,7 +93,7 @@
 
     "NIFTYSupperBuy": {
       "script_name": "NIFTYSupperBuy.py",
-      "description": "NIFTY 2-minute Supertrend long-option strategy",
+      "description": "NIFTY 1-minute Supertrend long-option strategy",
       "enabled": true,
       "run_days": ["MONDAY", "TUESDAY", "FRIDAY"],
       "run_time_start": "09:30",
@@ -108,18 +108,18 @@
         "CE": 15,
         "PE": 15
       },
-      "enable_actual_trade": false,
+      "enable_actual_trade": true,
       "atr_period": 10,
       "factor": 3.0,
       "strike_step": 50,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Monday, Tuesday, and Friday in paper-only mode from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. BUY confirmation uses two closed 2-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Monday, Tuesday, and Friday with live order entry from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. BUY confirmation uses two closed 1-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "SENSEXSupperBuy": {
       "script_name": "SENSEXSupperBuy.py",
-      "description": "SENSEX 2-minute Supertrend long-option strategy",
+      "description": "SENSEX 1-minute Supertrend long-option strategy",
       "enabled": true,
       "run_days": ["WEDNESDAY", "THURSDAY"],
       "run_time_start": "09:30",
@@ -134,13 +134,13 @@
         "CE": 20,
         "PE": 20
       },
-      "enable_actual_trade": false,
+      "enable_actual_trade": true,
       "atr_period": 10,
       "factor": 3.0,
       "strike_step": 100,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Wednesday and Thursday in paper-only mode from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. Milestone emails trigger every 20 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Wednesday and Thursday with live order entry from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. BUY confirmation uses two closed 1-minute option candles; milestone emails trigger every 20 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "320trade": {

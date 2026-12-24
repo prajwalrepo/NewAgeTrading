@@ -86,8 +86,8 @@ SCRIPTS_SCHEDULE = {
         "enabled": False,
         "run_days": [DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY],
         "run_days_of_month": None,  # Every day of month
-        "run_time_start": "09:12",
-        "run_time_end": "15:30",
+        "run_time_start": "09:30",
+        "run_time_end": "15:16",
         "api_delay_seconds": 10,  # Start 30 sec after NIFTY to avoid rate limit
         "send_signal_emails": True,  # Email alerts on buy/sell signals
     },
@@ -951,6 +951,15 @@ def _superbuy_instrument(script_name):
     return None
 
 
+def _commodity_instrument(script_name):
+    normalized = re.sub(r"[^A-Z]", "", str(script_name or "").upper())
+    return {
+        "OILMINI": "OIL",
+        "GOLDMINI": "GOLD",
+        "NATGASMINI": "NATGAS",
+    }.get(normalized)
+
+
 def _add_superbuy_email_heading(script_name, title, html_body):
     if _superbuy_instrument(script_name) is None:
         return html_body
@@ -1070,7 +1079,9 @@ def _build_trade_email_content(trade):
 
 
 def _build_price_milestone_subject(milestone):
-    instrument = _superbuy_instrument(milestone.get("Script"))
+    instrument = _superbuy_instrument(milestone.get("Script")) or _commodity_instrument(
+        milestone.get("Script")
+    )
     if instrument:
         try:
             move_text = f"{float(milestone.get('Move')):+g}"

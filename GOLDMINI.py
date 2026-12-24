@@ -9,8 +9,7 @@
 # 2) Select ATM strike using a live/near-live underlying GOLDM price.
 # 3) Fetch CE/PE candle data for the selected expiry.
 # 4) Run Supertrend on the option candles.
-# 5) Buy only on clean flip-up signal + momentum + gap filter.
-# 6) Exit on LSL / trailing stop / max-profit logic.
+# 5) Buy on a Supertrend flip-up and hold until a flip-down.
 # =============================================================================
 
 from datetime import datetime, time as dt_time, timedelta, timezone
@@ -62,7 +61,7 @@ CONFIG = {
     "strike_start": 50000,
     "strike_end": 250000,
 
-    "candle_interval": "3M",
+    "candle_interval": "2M",
     "atr_period": 10,
     "factor": 3.0,
 
@@ -103,9 +102,6 @@ CONFIG = {
     "trailing_stop_enabled": True,
     "trailing_stop_loss_points": 10,
     "trailing_stop_trigger_points": 20,
-    "max_profit_booking_enabled": True,
-    "max_profit_booking_points": 3.0,
-    "max_profit_check_interval_sec": 200,
     "price_milestone_emails_enabled": True,
     "price_milestone_points": 100.0,
     "price_milestone_poll_interval_sec": 60,
@@ -217,7 +213,6 @@ side_cooldown_tracker = {"CE": 0, "PE": 0}
 last_option_signal_candle = {}
 debug_signal_positions = {}
 pullback_reentry_tracker = {}
-last_max_profit_check_at = {}
 loop_candle_cache = {}
 loop_price_cache = {}
 last_price_data_warning_at = {}
@@ -909,7 +904,6 @@ def arm_pullback_reentry(candle_symbol, reason, exit_price, idx_time=None):
     reason_text = str(reason or "").upper()
     if not (
         reason_text.startswith("MX")
-        or reason_text.startswith("MAX_PROFIT")
         or reason_text.startswith("TSL")
     ):
         pullback_reentry_tracker.pop(candle_symbol, None)
@@ -1624,35 +1618,7 @@ def live_signal_loop():
 
                 position = positions[symbol]
                 entry_price = float(position.get("entry_price", 0) or 0)
-                max_profit_points = float(CONFIG.get("max_profit_booking_points", 0) or 0)
-                now_ts = datetime.now()
-                last_max_check = last_max_profit_check_at.get(symbol)
-                max_check_interval = float(CONFIG.get("max_profit_check_interval_sec", 0) or 0)
-                max_profit_check_due = (
-                    last_max_check is None
-                    or max_check_interval <= 0
-                    or (now_ts - last_max_check).total_seconds() >= max_check_interval
-                )
-                if max_profit_check_due:
-                    last_max_profit_check_at[symbol] = now_ts
-                max_profit_hit = (
-                    bool(CONFIG.get("max_profit_booking_enabled", True))
-                    and max_profit_check_due
-                    and entry_price > 0
-                    and max_profit_points > 0
-                    and float(cur) >= entry_price + max_profit_points
-                )
-
-                if max_profit_hit:
-                    order_symbol = position.get("order_symbol")
-                    place_sell_order(
-                        symbol,
-                        order_symbol,
-                        float(cur),
-                        reason=f"MAX_PROFIT: +{max_profit_points:g} pts",
-                        qty=position.get("qty"),
-                    )
-                elif not CONFIG.get("only_supertrend", False) and check_lsl_exit(symbol):
+                if not CONFIG.get("only_supertrend", False) and check_lsl_exit(symbol):
                     order_symbol = positions[symbol].get("order_symbol")
                     place_sell_order(symbol, order_symbol, float(cur), reason="LSL", qty=positions[symbol].get("qty"))
                 elif (

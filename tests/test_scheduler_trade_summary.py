@@ -135,7 +135,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         finally:
             OILMINI.positions = original_positions
 
-    def test_oil_monitor_emits_ten_point_milestones_and_exits_at_thirty(self):
+    def test_oil_monitor_emits_ten_point_milestones_without_profit_target_exit(self):
         symbol = "CRUDEOILM-17Nov26-8000-PE"
         position = {
             "status": "OPEN",
@@ -153,8 +153,6 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 {
                     "price_milestone_emails_enabled": True,
                     "price_milestone_points": 10.0,
-                    "max_profit_booking_enabled": True,
-                    "max_profit_booking_points": 30.0,
                 },
             ),
             patch.object(OILMINI, "fetch_latest_price_1m", return_value=90.0),
@@ -167,12 +165,26 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("Move=+10.00", output.getvalue())
         self.assertIn("Move=+20.00", output.getvalue())
         self.assertIn("Move=+30.00", output.getvalue())
-        sell.assert_called_once_with(
-            symbol,
-            position["order_symbol"],
-            90.0,
-            reason="MAX_PROFIT: +30 pts",
-            qty=10,
+        sell.assert_not_called()
+
+    def test_commodity_price_move_subject_is_compact(self):
+        line = (
+            "[PRICE MILESTONE] Script=GOLDMINI Time=2026-12-23T16:00:00 "
+            "Symbol=GOLDM-29Dec26-50000-CE Side=CE Strike=50000 "
+            "Entry=100.00 Price=200.00 Qty=1 OrderPlaced=NO "
+            "Move=+100.00 Direction=UP"
+        )
+        with (
+            patch.dict(scheduler.CONFIG["email_notifications"], {"send_on_signals": True}),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.process_price_milestone(
+                "GOLDMINI", line, script_config={"send_signal_emails": True}
+            )
+
+        self.assertEqual(
+            send_email.call_args.args[0],
+            "GOLD CE 50000 Moved (+100)",
         )
 
     def test_paper_trade_buy_and_sell_update_position_without_broker(self):
@@ -681,7 +693,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
 
         send_email.assert_called_once()
         subject, body = send_email.call_args.args[:2]
-        self.assertIn("[PRICE MOVE] OILMINI", subject)
+        self.assertEqual(subject, "OIL CE 8000 Moved (+10)")
         self.assertIn("Side: CE", body)
         self.assertIn("Strike: 8000", body)
         self.assertIn("Quantity: 10", body)

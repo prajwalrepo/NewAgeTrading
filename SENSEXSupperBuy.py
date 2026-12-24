@@ -38,9 +38,9 @@ CONFIG = {
     "max_lots_per_trade": 5,
     # expiry_fs / order_expiry come from scheduler_config.json (expiries.SENSEX).
     **_load_expiries("SENSEX"),
-    "entry_window_start": "09:15",
-    "entry_window_end": "15:10",
-    "run_end_time": "15:30",
+    "entry_window_start": "09:30",
+    "entry_window_end": "15:15",
+    "run_end_time": "15:15",
     # Maximum option-premium budget for each trade, subject to available margin.
     "allocation_per_trade": 35000,
     "milestone_points": 20,
@@ -1017,7 +1017,10 @@ def run_strategy(config, dry_run=False):
             except Exception as exc:
                 _log(config, f"[RUN-END EXIT ERROR] {type(exc).__name__}: {exc}")
                 raise
-            _log(config, "[STRATEGY COMPLETE] All open positions closed at 15:30 IST")
+            _log(
+                config,
+                f"[STRATEGY COMPLETE] All open positions closed at {config['run_end_time']} IST",
+            )
             _log(config, "[STOPPED] End of configured run window")
             return
         if now.time() < start_time:

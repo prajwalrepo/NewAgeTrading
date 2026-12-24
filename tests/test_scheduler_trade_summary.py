@@ -17,6 +17,43 @@ import scheduler
 
 
 class SchedulerTradeSummaryTests(unittest.TestCase):
+    def test_superbuy_manual_exit_reconciliation_uses_supported_trade_page_size(self):
+        api = Mock()
+        api.SEGMENT_FNO = "FNO"
+        api.get_order_list.return_value = {
+            "orders": [
+                {
+                    "trading_symbol": "SENSEX26D2482400PE",
+                    "transaction_type": "SELL",
+                    "order_status": "EXECUTED",
+                    "groww_order_id": "sell-order-1",
+                    "order_date": "2026-12-24T10:16:00+05:30",
+                }
+            ]
+        }
+        api.get_trade_list_for_order.return_value = {
+            "trades": [{"quantity": 80, "price": 183.0}]
+        }
+        position = {
+            "order_symbol": "SENSEX26D2482400PE",
+            "entry_time": "2026-12-24T10:05:00+05:30",
+        }
+
+        exit_price = SENSEXSupperBuy._manual_exit_fill(
+            api,
+            SENSEXSupperBuy.CONFIG,
+            position,
+            requested_quantity=80,
+        )
+
+        self.assertEqual(exit_price, 183.0)
+        api.get_trade_list_for_order.assert_called_once_with(
+            groww_order_id="sell-order-1",
+            segment="FNO",
+            page=0,
+            page_size=50,
+        )
+
     def test_merge_dict_recursively_applies_scheduler_overrides(self):
         config = {
             "email_notifications": {"enabled": False, "to_emails": []},

@@ -1,4 +1,4 @@
-"""NIFTY one-minute Supertrend long-option strategy."""
+"""NIFTY two-minute Supertrend long-option strategy."""
 
 import json
 import math
@@ -13,8 +13,8 @@ import pandas as pd
 from growwapi import GrowwAPI
 
 
-INTERVAL_MINUTES = 1
-INTERVAL_NAME = "1minute"
+INTERVAL_MINUTES = 2
+INTERVAL_NAME = "2minute"
 
 
 def _load_expiries(instrument):
@@ -380,7 +380,7 @@ def _manual_exit_fill(api, config, position, requested_quantity, previously_clos
             groww_order_id=order_id,
             segment=api.SEGMENT_FNO,
             page=0,
-            page_size=100,
+            page_size=50,
         )
         rows = _extract_response_rows(response, ("trades", "trade_list", "data", "payload"))
         if rows is None:
@@ -592,7 +592,8 @@ def _clear_live_state(config):
 
 def _wait_for_next_candle(config):
     now = _now_ist(config)
-    minutes_to_next_candle = 2 if now.minute % 2 else 1
+    remainder = now.minute % INTERVAL_MINUTES
+    minutes_to_next_candle = INTERVAL_MINUTES if remainder == 0 else INTERVAL_MINUTES - remainder
     seconds = minutes_to_next_candle * 60 - now.second + 2
     time.sleep(max(seconds, 1))
 
@@ -990,7 +991,7 @@ def run_strategy(config, dry_run=False):
     _, expiry, order_expiry = _nearest_expiry_pair(config, _now_ist(config))
     _log(
         config,
-        f"[STARTED] {config['script_name']} interval=1M expiry={expiry} "
+        f"[STARTED] {config['script_name']} interval=2M expiry={expiry} "
         f"mode={'PAPER' if dry_run or not config['enable_actual_trade'] else 'LIVE'} "
         f"allocation={float(config['allocation_per_trade']):.2f}",
     )

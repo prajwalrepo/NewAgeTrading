@@ -166,7 +166,7 @@ SCRIPTS_SCHEDULE = {
         "run_time_end": "23:30",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
-        "send_signal_emails": True,
+        "send_signal_emails": False,
         "send_daily_summary_on_stop": False,
     },
 
@@ -179,7 +179,7 @@ SCRIPTS_SCHEDULE = {
         "run_time_end": "08:30",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
-        "send_signal_emails": True,
+        "send_signal_emails": False,
         "send_daily_summary_on_stop": False,
     },
 }
@@ -406,7 +406,15 @@ def cleanup_old_logs():
         logger.info(f"[LOG] Deleted {deleted_count} log file(s) older than {retention_days} day(s)")
 
 
-def send_email_notification(subject, body, attachment_path=None, html_body=None, recipients=None, high_priority=False):
+def send_email_notification(
+    subject,
+    body,
+    attachment_path=None,
+    html_body=None,
+    recipients=None,
+    high_priority=False,
+    attachment_paths=None,
+):
     """Send an email notification if SMTP is configured."""
     email_cfg = CONFIG.get("email_notifications", {})
     if not email_cfg.get("enabled", False):
@@ -462,7 +470,10 @@ def send_email_notification(subject, body, attachment_path=None, html_body=None,
     if html_body:
         message.add_alternative(str(html_body), subtype="html")
 
+    attachments = list(attachment_paths or [])
     if attachment_path is not None:
+        attachments.append(attachment_path)
+    for attachment_path in attachments:
         attachment = Path(attachment_path)
         if attachment.exists():
             content_type, _ = mimetypes.guess_type(attachment.name)
@@ -791,6 +802,13 @@ BASE_TRADE_REPORT_COLUMNS = (
 )
 LEGACY_TRADE_REPORT_COLUMNS = BASE_TRADE_REPORT_COLUMNS
 TRADE_REPORT_COLUMNS = (*BASE_TRADE_REPORT_COLUMNS, "Highest Price", "PnL")
+MONTHLY_TRADE_COLUMNS = (
+    "#", "Trade Date", "Strike", "CE/PE", "Buy Time", "Buy Price",
+    "Buy Reason", "Sell Time", "Sell Price", "Sell Reason", "Quantity",
+    "Real Order (YES/NO)", "Max Price", "Max Price Time",
+    "First Red Candle Time", "PnL (INR)",
+)
+MONTHLY_TRADE_KEY_COLUMN = "Trade Key"
 DAILY_SUMMARY_COLUMNS = (
     "Side (CE/PE)", "Action", "Time", "Strike", "Price", "Reason", "Qty",
     "PnL", "Order Placed", "Highest Price Observed",
@@ -1346,63 +1364,439 @@ def _ensure_trade_report_exists(report_path):
         workbook.save(report_path)
 
 
-def _monthly_sheet_name(config_key):
-    upper = str(config_key or "").upper()
-    if "SENSEX" in upper:
+def _parse_report_datetime(value):
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    report_timezone = timezone(timedelta(minutes=CONFIG["timezone_offset_minutes"]))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=report_timezone)
+    return parsed.astimezone(report_timezone)
+
+
+def _monthly_instrument(config_key, trade=None):
+    text = f"{config_key or ''} {(trade or {}).get('Symbol', '')}".upper()
+    if "SENSEX" in text:
         return "SENSEX"
-    return "NIFTY"
+    if "NIFTY" in text:
+        return "NIFTY"
+    return None
 
 
-def append_trade_to_monthly_report(config_key, trade):
-    trade_date = _format_month_key(trade.get("Time"))
+def _monthly_report_path(instrument, report_month):
+    return MONTHLY_REPORT_DIR / (
+        f"{instrument}_{report_month.year}_{report_month.month:02d}.xlsx"
+    )
+
+
+def _monthly_option_side(symbol):
+    normalized = str(symbol or "").upper()
+    if normalized.endswith("CE"):
+        return "CE"
+    if normalized.endswith("PE"):
+        return "PE"
+    return "NA"
+
+
+def _initialize_monthly_report_sheet(sheet):
+    sheet.title = "Trades"
+    sheet.append((*MONTHLY_TRADE_COLUMNS, MONTHLY_TRADE_KEY_COLUMN))
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = f"A1:{sheet.cell(row=1, column=len(MONTHLY_TRADE_COLUMNS)).column_letter}1"
+    widths = (6, 14, 12, 10, 12, 14, 36, 12, 14, 36, 12, 22, 14, 16, 22, 16, 38)
+    for index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[sheet.cell(row=1, column=index).column_letter].width = width
+    sheet.column_dimensions[
+        sheet.cell(row=1, column=len(MONTHLY_TRADE_COLUMNS) + 1).column_letter
+    ].hidden = True
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+
+
+def _ensure_monthly_report(instrument, report_month):
     MONTHLY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    report_path = MONTHLY_REPORT_DIR / f"NIFTY_{trade_date}.xlsx"
-    sheet_name = _monthly_sheet_name(config_key)
-    event_data = json.dumps(trade, sort_keys=True, separators=(",", ":"))
-    event_key = hashlib.sha256(event_data.encode("utf-8")).hexdigest()
-    with TRADE_REPORT_LOCK:
-        if report_path.exists():
-            workbook = load_workbook(report_path)
-            if sheet_name not in workbook.sheetnames:
-                sheet = workbook.create_sheet(sheet_name)
-                _initialize_trade_report_sheet(workbook)
-                sheet = workbook[sheet_name]
-            else:
-                sheet = workbook[sheet_name]
-            _prepare_trade_report_sheet(workbook, sheet, report_path.name)
-        else:
-            workbook = Workbook()
-            workbook.active.title = sheet_name
-            sheet = workbook[sheet_name]
-            sheet.append((*TRADE_REPORT_COLUMNS, "Event Key"))
-        key_column = len(TRADE_REPORT_COLUMNS) + 1
-        if any(
-            row[0].value == event_key
-            for row in sheet.iter_rows(min_row=2, min_col=key_column, max_col=key_column)
-        ):
-            workbook.close()
-            return report_path
-        row = []
-        for column in TRADE_REPORT_COLUMNS:
-            value = trade.get(column, "")
-            if column in {"Strike", "Price", "Lots", "Lot Size", "Qty", "Highest Price", "PnL"} and value:
-                try:
-                    number = float(value)
-                    value = int(number) if number.is_integer() else number
-                except (TypeError, ValueError):
-                    pass
-            row.append(value)
-        sheet.append(tuple(row) + (event_key,))
-        workbook.save(report_path)
-        workbook.close()
+    report_path = _monthly_report_path(instrument, report_month)
+    if report_path.exists():
+        return report_path
+    workbook = Workbook()
+    _initialize_monthly_report_sheet(workbook.active)
+    workbook.save(report_path)
+    workbook.close()
     return report_path
 
 
-def _format_month_key(iso_or_text):
+def _monthly_trade_key(script, symbol, strike, buy_time):
+    return "|".join((str(script).upper(), str(symbol), str(strike), str(buy_time)))
+
+
+def _monthly_row_number(sheet, key_column, key):
+    for row_index in range(2, sheet.max_row + 1):
+        if sheet.cell(row_index, key_column).value == key:
+            return row_index
+    return None
+
+
+def append_trade_to_monthly_report(config_key, trade):
+    """Create or update one NIFTY/SENSEX trade row in its monthly workbook."""
+    instrument = _monthly_instrument(config_key, trade)
+    trade_time = _parse_report_datetime(trade.get("Time"))
+    if instrument is None or trade_time is None:
+        return None
+
+    MONTHLY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    report_path = _monthly_report_path(instrument, trade_time)
+    script = str(trade.get("Script") or config_key).upper()
+    symbol = str(trade.get("Symbol") or "")
+    strike = str(trade.get("Strike") or "")
+    side = str(trade.get("Side") or "").upper()
+    key_column = len(MONTHLY_TRADE_COLUMNS) + 1
+
+    with TRADE_REPORT_LOCK:
+        if report_path.exists():
+            workbook = load_workbook(report_path)
+            sheet = workbook["Trades"] if "Trades" in workbook.sheetnames else workbook.active
+        else:
+            workbook = Workbook()
+            sheet = workbook.active
+            _initialize_monthly_report_sheet(sheet)
+
+        try:
+            headers = {
+                cell.value: index
+                for index, cell in enumerate(sheet[1], start=1)
+            }
+            if MONTHLY_TRADE_KEY_COLUMN not in headers:
+                _initialize_monthly_report_sheet(sheet)
+                headers = {
+                    cell.value: index
+                    for index, cell in enumerate(sheet[1], start=1)
+                }
+            event_key = _monthly_trade_key(
+                script, symbol, strike, trade_time.isoformat(timespec="seconds")
+            )
+
+            if side == "BUY":
+                row_index = _monthly_row_number(sheet, key_column, event_key)
+                if row_index is None:
+                    row_index = sheet.max_row + 1
+                    sheet.cell(row_index, headers["#"], row_index - 1)
+                    sheet.cell(row_index, headers["Trade Date"], trade_time.strftime("%Y-%m-%d"))
+                    sheet.cell(row_index, headers["Strike"], _numeric_value(strike))
+                    sheet.cell(row_index, headers["CE/PE"], _monthly_option_side(symbol))
+                    sheet.cell(row_index, headers["Buy Time"], trade_time.strftime("%H:%M"))
+                    sheet.cell(row_index, headers["Buy Price"], _numeric_value(trade.get("Price")))
+                    sheet.cell(row_index, headers["Buy Reason"], trade.get("Reason", ""))
+                    sheet.cell(row_index, headers["Quantity"], _numeric_value(trade.get("Qty")))
+                    sheet.cell(row_index, headers["Real Order (YES/NO)"], trade.get("Order Placed", "NO"))
+                    sheet.cell(row_index, headers["Max Price"], _numeric_value(trade.get("Price")))
+                    sheet.cell(row_index, headers["Max Price Time"], trade_time.strftime("%H:%M"))
+                    sheet.cell(row_index, key_column, event_key)
+            elif side == "SELL":
+                prefix = "|".join((script, symbol, strike)) + "|"
+                open_rows = []
+                for candidate in range(2, sheet.max_row + 1):
+                    buy_time = _parse_report_datetime(
+                        f"{sheet.cell(candidate, headers['Trade Date']).value}T"
+                        f"{sheet.cell(candidate, headers['Buy Time']).value}:00"
+                    )
+                    if (
+                        str(sheet.cell(candidate, key_column).value or "").startswith(prefix)
+                        and not sheet.cell(candidate, headers["Sell Time"]).value
+                        and buy_time is not None
+                        and buy_time < trade_time
+                    ):
+                        open_rows.append(candidate)
+                row_index = open_rows[-1] if open_rows else None
+                sell_key = f"{prefix}SELL|{trade_time.isoformat(timespec='seconds')}"
+                if row_index is None:
+                    row_index = _monthly_row_number(sheet, key_column, sell_key)
+                if row_index is None and trade.get("Reason") == "Trade result":
+                    reported_sell_price = _numeric_value(
+                        trade.get("Sell At") or trade.get("Price")
+                    )
+                    for candidate in range(sheet.max_row, 1, -1):
+                        candidate_key = str(sheet.cell(candidate, key_column).value or "")
+                        if not candidate_key.startswith(prefix):
+                            continue
+                        candidate_sell_price = _numeric_value(
+                            sheet.cell(candidate, headers["Sell Price"]).value
+                        )
+                        if (
+                            sheet.cell(candidate, headers["Sell Time"]).value
+                            and candidate_sell_price == reported_sell_price
+                        ):
+                            row_index = candidate
+                            break
+                if row_index is None:
+                    row_index = sheet.max_row + 1
+                    sheet.cell(row_index, headers["#"], row_index - 1)
+                    sheet.cell(row_index, headers["Trade Date"], trade_time.strftime("%Y-%m-%d"))
+                    sheet.cell(row_index, headers["Strike"], _numeric_value(strike))
+                    sheet.cell(row_index, headers["CE/PE"], _monthly_option_side(symbol))
+                    sheet.cell(row_index, headers["Real Order (YES/NO)"], trade.get("Order Placed", "NO"))
+                    sheet.cell(row_index, key_column, sell_key)
+                sheet.cell(row_index, headers["Sell Time"], trade_time.strftime("%H:%M"))
+                sheet.cell(row_index, headers["Sell Price"], _numeric_value(trade.get("Sell At") or trade.get("Price")))
+                sheet.cell(row_index, headers["Sell Reason"], trade.get("Reason", ""))
+                if trade.get("Qty"):
+                    sheet.cell(row_index, headers["Quantity"], _numeric_value(trade["Qty"]))
+                if trade.get("PnL") not in (None, ""):
+                    sheet.cell(row_index, headers["PnL (INR)"], _numeric_value(trade["PnL"]))
+                highest_price = _numeric_value(trade.get("Highest Price"))
+                current_max = _numeric_value(sheet.cell(row_index, headers["Max Price"]).value)
+                if highest_price is not None and (current_max is None or highest_price > current_max):
+                    sheet.cell(row_index, headers["Max Price"], highest_price)
+                    sheet.cell(row_index, headers["Max Price Time"], None)
+                if trade.get("Order Placed") == "YES":
+                    sheet.cell(row_index, headers["Real Order (YES/NO)"], "YES")
+
+            sheet.auto_filter.ref = (
+                f"A1:{sheet.cell(row=1, column=len(MONTHLY_TRADE_COLUMNS)).column_letter}"
+                f"{sheet.max_row}"
+            )
+            workbook.save(report_path)
+        finally:
+            workbook.close()
+    return report_path
+
+
+def _update_monthly_open_trade(
+    instrument,
+    script,
+    symbol,
+    strike,
+    event_time,
+    current_price=None,
+    red_candle=False,
+    side=None,
+    match_symbol_fallback=False,
+):
+    if event_time is None:
+        return
+    prefix = "|".join((str(script).upper(), str(symbol)))
+    if strike not in (None, ""):
+        prefix += f"|{strike}"
+    prefix += "|"
+    with TRADE_REPORT_LOCK:
+        for report_path in sorted(MONTHLY_REPORT_DIR.glob(f"{instrument}_????_??.xlsx")):
+            workbook = load_workbook(report_path)
+            try:
+                if "Trades" not in workbook.sheetnames:
+                    continue
+                sheet = workbook["Trades"]
+                headers = {
+                    cell.value: index
+                    for index, cell in enumerate(sheet[1], start=1)
+                }
+                if MONTHLY_TRADE_KEY_COLUMN not in headers:
+                    continue
+                key_column = headers[MONTHLY_TRADE_KEY_COLUMN]
+                matching_rows = []
+                for row_index in range(2, sheet.max_row + 1):
+                    row_key = str(sheet.cell(row_index, key_column).value or "")
+                    exact_match = row_key.startswith(prefix)
+                    fallback_match = (
+                        match_symbol_fallback
+                        and row_key.startswith(f"{str(script).upper()}|")
+                        and str(sheet.cell(row_index, headers["CE/PE"]).value or "").upper()
+                        == str(side or "").upper()
+                    )
+                    if not (exact_match or fallback_match) or sheet.cell(
+                        row_index, headers["Sell Time"]
+                    ).value:
+                        continue
+                    buy_time = _parse_report_datetime(
+                        f"{sheet.cell(row_index, headers['Trade Date']).value}T"
+                        f"{sheet.cell(row_index, headers['Buy Time']).value}:00"
+                    )
+                    if buy_time is not None and buy_time < event_time:
+                        matching_rows.append(row_index)
+                if not matching_rows:
+                    continue
+
+                row_index = matching_rows[-1]
+                changed = False
+                if current_price is not None:
+                    high_column = headers["Max Price"]
+                    current_high = _numeric_value(sheet.cell(row_index, high_column).value)
+                    if current_high is None or current_price > current_high:
+                        sheet.cell(row_index, high_column, current_price)
+                        sheet.cell(
+                            row_index,
+                            headers["Max Price Time"],
+                            event_time.strftime("%H:%M"),
+                        )
+                        changed = True
+                red_column = headers["First Red Candle Time"]
+                if red_candle and not sheet.cell(row_index, red_column).value:
+                    sheet.cell(row_index, red_column, event_time.strftime("%H:%M"))
+                    changed = True
+                if changed:
+                    workbook.save(report_path)
+            finally:
+                workbook.close()
+
+
+def process_monthly_red_candle(warning):
+    """Record the first red-candle warning available in the existing script output."""
+    instrument = _monthly_instrument(warning.get("Script"), warning)
+    event_time = _parse_report_datetime(warning.get("Time"))
     try:
-        return datetime.fromisoformat(str(iso_or_text).replace("Z", "+00:00")).strftime("%b").upper()
+        is_red = float(warning["Close"]) < float(warning["Open"])
+    except (KeyError, TypeError, ValueError):
+        return
+    if instrument and is_red:
+        _update_monthly_open_trade(
+            instrument,
+            warning.get("Script"),
+            warning.get("Symbol"),
+            warning.get("Strike"),
+            event_time,
+            red_candle=True,
+        )
+
+
+def process_monthly_option_snapshot(config_key, output_line):
+    if "[OPTION]" not in output_line:
+        return
+    timestamp_match = re.search(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]", output_line)
+    symbol_match = re.search(r"\[OPTION\]\s+(\S+)", output_line)
+    if not timestamp_match or not symbol_match:
+        return
+    fields = dict(re.findall(r"(\w+)=(\S+)", output_line))
+    if not fields.get("Price") or not fields.get("Open"):
+        return
+    try:
+        close_price = float(fields["Price"])
+        open_price = float(fields["Open"])
     except ValueError:
-        return get_ist_time().strftime("%b").upper()
+        return
+
+    symbol = symbol_match.group(1)
+    instrument = _monthly_instrument(config_key, {"Symbol": symbol})
+    strike_match = re.search(r"-(\d+)-(?:CE|PE)$", symbol, re.IGNORECASE)
+    if instrument:
+        _update_monthly_open_trade(
+            instrument,
+            config_key,
+            symbol,
+            strike_match.group(1) if strike_match else None,
+            _parse_report_datetime(timestamp_match.group(1)),
+            current_price=close_price,
+            red_candle=close_price < open_price,
+        )
+
+
+def process_monthly_position_track(config_key, output_line):
+    if "[POSITION TRACK]" in output_line:
+        fields = dict(re.findall(r"(\w+)=(\S+)", output_line))
+        symbol = fields.get("Symbol")
+        timestamp = fields.get("Time")
+        price_text = fields.get("CurrentPrice")
+        side = fields.get("Side")
+    elif "[POSITION RISK]" in output_line:
+        match = re.search(
+            r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] "
+            r"\[POSITION RISK\]\s+(\S+)\s+\|\s+Price=(\S+)",
+            output_line,
+        )
+        if match is None:
+            return
+        timestamp, symbol, price_text = match.groups()
+        side = None
+    else:
+        return
+    if not all((timestamp, symbol, price_text)):
+        return
+    instrument = _monthly_instrument(config_key, {"Symbol": symbol})
+    event_time = _parse_report_datetime(timestamp)
+    try:
+        current_price = float(price_text)
+    except ValueError:
+        return
+    if instrument:
+        strike_match = re.search(r"-(\d+)-(?:CE|PE)$", symbol, re.IGNORECASE)
+        _update_monthly_open_trade(
+            instrument,
+            config_key,
+            symbol,
+            fields.get("Strike") if "[POSITION TRACK]" in output_line else (
+                strike_match.group(1) if strike_match else None
+            ),
+            event_time,
+            current_price=current_price,
+            side=side,
+            match_symbol_fallback="[POSITION TRACK]" in output_line,
+        )
+
+
+def _numeric_value(value):
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+        return int(number) if number.is_integer() else number
+    except (TypeError, ValueError):
+        return None
+
+
+def _ensure_monthly_reports(report_month):
+    return [
+        _ensure_monthly_report(instrument, report_month)
+        for instrument in ("NIFTY", "SENSEX")
+    ]
+
+
+def send_due_monthly_reports(now=None):
+    """Email last month's NIFTY and SENSEX workbooks once after 09:00 IST."""
+    now = now or get_ist_time()
+    report_timezone = timezone(timedelta(minutes=CONFIG["timezone_offset_minutes"]))
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=report_timezone)
+    else:
+        now = now.astimezone(report_timezone)
+    if now.day == 1 and now.hour < 9:
+        return False
+
+    current_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    previous_month = current_month - timedelta(days=1)
+    previous_month = previous_month.replace(day=1)
+    month_id = previous_month.strftime("%Y_%m")
+    MONTHLY_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    sent_marker = MONTHLY_REPORT_DIR / f"emailed_{month_id}.json"
+    if sent_marker.exists():
+        return False
+
+    attachments = _ensure_monthly_reports(previous_month)
+    email_cfg = CONFIG.get("email_notifications", {})
+    recipients = (
+        email_cfg.get("monthly_summary_recipients")
+        or email_cfg.get("daily_summary_recipients")
+        or email_cfg.get("to_emails")
+    )
+    sent = send_email_notification(
+        f"[MONTHLY TRADES] NIFTY and SENSEX {previous_month.strftime('%B %Y')}",
+        f"Attached are the NIFTY and SENSEX trade reports for {previous_month.strftime('%B %Y')}.",
+        recipients=recipients,
+        attachment_paths=attachments,
+    )
+    if not sent:
+        return False
+
+    temporary_marker = sent_marker.with_suffix(".tmp")
+    temporary_marker.write_text(
+        json.dumps({"sent_at": now.isoformat()}, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    temporary_marker.replace(sent_marker)
+    for attachment in attachments:
+        try:
+            attachment.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.error(f"[MONTHLY REPORT] Failed to remove {attachment.name}: {exc}")
+    _ensure_monthly_reports(current_month)
+    return True
 
 
 def _trade_rows_text(rows, columns=None):
@@ -1717,6 +2111,13 @@ def process_trade_signal(config_key, output_line, script_config=None):
     trade = parse_trade_signal(output_line)
     if trade is None:
         return
+    if _monthly_instrument(config_key, trade) is not None:
+        try:
+            append_trade_to_monthly_report(config_key, trade)
+        except Exception as exc:
+            logger.error(
+                f"[MONTHLY REPORT] Failed to record trade signal for {config_key}: {exc}"
+            )
     try:
         report_path, is_new = append_trade_to_report(config_key, trade)
     except Exception as exc:
@@ -1781,6 +2182,7 @@ def process_next_candle_warning(config_key, output_line, script_config=None):
     warning = parse_next_candle_warning(output_line)
     if warning is None:
         return
+    process_monthly_red_candle(warning)
 
     send_on_signals = CONFIG.get("email_notifications", {}).get("send_on_signals", False)
     script_emails_enabled = not script_config or script_config.get("send_signal_emails", True)
@@ -1871,6 +2273,8 @@ def capture_script_output(config_key, process, run_log_path, run_context, script
                     process_trade_signal(config_key, output, script_config)
                     process_price_milestone(config_key, output, script_config)
                     process_next_candle_warning(config_key, output, script_config)
+                    process_monthly_position_track(config_key, output)
+                    process_monthly_option_snapshot(config_key, output)
                     process_trade_result(config_key, output, script_config)
                     process_order_confirmation(config_key, output, script_config)
                     process_scan_results(config_key, output, script_config)
@@ -1884,11 +2288,55 @@ def _is_scan_script(config_key, script_name=""):
     return "SCAN" in text or "YFDAY" in text or "YFWEEK" in text
 
 
+def store_yahoo_scan_results(scan_script, period, scan_date, results):
+    """Upsert one Yahoo scanner snapshot per script, period, and scan date."""
+    uri = os.getenv("MONGODB_URI", "").strip()
+    if not uri:
+        raise RuntimeError(
+            f"[{scan_script}] MongoDB is not configured; set MONGODB_URI in .env"
+        )
+
+    try:
+        from pymongo import MongoClient
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+        try:
+            client.admin.command("ping")
+            database_name = os.getenv("MONGODB_DATABASE", "market_scans").strip()
+            collection_name = os.getenv(
+                "MONGODB_COLLECTION", "scanner_results"
+            ).strip()
+            if not database_name or not collection_name:
+                raise ValueError("MongoDB database and collection names must not be empty")
+
+            document_id = f"{scan_script.lower()}:{period}:{scan_date}"
+            document = {
+                "_id": document_id,
+                "scanner": scan_script.lower(),
+                "period": period,
+                "scan_date": scan_date,
+                "signals": results,
+                "signal_count": len(results),
+                "updated_at": datetime.now(timezone.utc),
+            }
+            client[database_name][collection_name].replace_one(
+                {"_id": document_id}, document, upsert=True
+            )
+        finally:
+            client.close()
+    except Exception as exc:
+        raise RuntimeError(
+            f"[{scan_script}] MongoDB scan write failed ({type(exc).__name__})"
+        ) from None
+
+    logger.info(
+        f"[{scan_script}] Saved {len(results)} scan result(s) for {scan_date} to MongoDB"
+    )
+
+
 def process_scan_results(script_name, output, script_config=None):
-    """Parse scan output, create a BUY-only report, and email it."""
+    """Persist Yahoo scan snapshots and email reports for other scanners."""
     if "[SCAN RESULTS]" not in output:
-        return
-    if script_config is not None and not script_config.get("send_signal_emails", True):
         return
 
     script_match = re.search(r"Script=([^\s]+)", output)
@@ -1910,6 +2358,14 @@ def process_scan_results(script_name, output, script_config=None):
     scan_script = script_match.group(1)
     period = period_match.group(1).lower()
     scan_date = date_match.group(1)
+
+    if scan_script.lower() in {"yfday", "yfweek"}:
+        store_yahoo_scan_results(scan_script, period, scan_date, results)
+        return
+
+    if script_config is not None and not script_config.get("send_signal_emails", True):
+        return
+
     buys = [row for row in results if isinstance(row, dict) and str(row.get("side", "")).upper() == "BUY"]
     if not buys:
         logger.info(f"[{script_name}] Scan completed with no BUY signals; skipping email")
@@ -2093,7 +2549,12 @@ def scheduler_loop():
     blocked_failures = {}
 
     try:
+        _ensure_monthly_reports(get_ist_time().replace(day=1))
         while True:
+            try:
+                send_due_monthly_reports()
+            except Exception as exc:
+                logger.error(f"[MONTHLY REPORT] Monthly delivery failed: {exc}")
             cleanup_old_logs()
             handle_process_state_changes(running_processes, script_launch_logged, blocked_failures)
 

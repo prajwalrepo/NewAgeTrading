@@ -227,9 +227,9 @@
       "run_time_end": "23:00",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
-      "send_signal_emails": true,
+      "send_signal_emails": false,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs on weekdays from 22:00 to 23:00 IST, at most once per window. Scheduler output is saved in logs/script_runs. Scans the standalone yfday watchlist using Yahoo Finance 1-day candles and sends an email and Excel report only when BUY signals are found."
+      "notes": "Runs on weekdays from 22:00 to 23:00 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
     },
     "yfweek": {
       "script_name": "yfweek.py",
@@ -240,9 +240,9 @@
       "run_time_end": "08:30",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
-      "send_signal_emails": true,
+      "send_signal_emails": false,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs every Saturday from 08:00 to 08:30 IST, at most once per window. Scheduler output is saved in logs/script_runs. Scans the standalone yfweek watchlist using Yahoo Finance 1-week candles and sends an email and Excel report only when BUY signals are found."
+      "notes": "Runs every Saturday from 08:00 to 08:30 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
     }
   },
 

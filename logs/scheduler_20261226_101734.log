@@ -1,0 +1,9 @@
+2026-12-26 10:17:34,374 - ERROR - [SCHEDULER] - [CRASH] OILMINI crashed (exit code: 0)
+2026-12-26 10:17:34,374 - ERROR - [SCHEDULER] - [BLOCKED] OILMINI blocked for current run window: Authentication failed / API permission issue
+2026-12-26 10:17:34,377 - INFO - [SCHEDULER] - [COMPLETE] NIFTYIntra completed normally
+2026-12-26 10:17:34,486 - INFO - [SCHEDULER] - [EMAIL] Sent: [DAILY SUMMARY] OILMINI 2026-12-15
+2026-12-26 10:17:34,486 - INFO - [SCHEDULER] - [EMAIL] Suppressed duplicate email: [DAILY SUMMARY] OILMINI 2026-12-15
+2026-12-26 10:17:34,516 - INFO - [SCHEDULER] - [EMAIL] Sent: [DAILY SUMMARY] TEST 2026-12-07
+2026-12-26 10:17:34,516 - INFO - [SCHEDULER] - [EMAIL] Suppressed duplicate email: [DAILY SUMMARY] TEST 2026-12-07
+2026-12-26 10:17:34,517 - WARNING - [SCHEDULER] - [EMAIL] Skipping email; SMTP host, sender, or recipients are missing
+2026-12-26 10:17:34,523 - INFO - [SCHEDULER] - [yfday] Saved 0 scan result(s) for 2026-11-19 to MongoDB

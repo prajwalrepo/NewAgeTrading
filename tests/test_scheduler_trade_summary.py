@@ -4,8 +4,9 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from openpyxl import Workbook
 import pandas as pd
@@ -608,7 +609,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         send_email.assert_not_called()
         self.assertFalse(run_context["daily_summary_email_sent"])
 
-    def test_daily_and_weekly_scan_emails_attach_formatted_excel_reports(self):
+    def test_non_yahoo_scan_emails_attach_formatted_excel_reports(self):
         scan_date = "2026-11-19"
         results = [
             {
@@ -636,10 +637,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 ),
                 patch.object(scheduler, "send_email_notification") as send_email,
             ):
-                for period, script_name in (
-                    ("daily", "yfday"),
-                    ("weekly", "SupperWeekScan"),
-                ):
+                for period, script_name in (("weekly", "SupperWeekScan"),):
                     output = (
                         f"[SCAN RESULTS] Script={script_name} Period={period} "
                         f"ScanDate={scan_date} Results="
@@ -649,8 +647,8 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                         script_name, output, script_config={"send_signal_emails": True}
                     )
 
-            self.assertEqual(send_email.call_count, 2)
-            for call, period in zip(send_email.call_args_list, ("daily", "weekly")):
+            self.assertEqual(send_email.call_count, 1)
+            for call, period in zip(send_email.call_args_list, ("weekly",)):
                 body = call.args[1]
                 self.assertIn("BUY signals (1)", body)
                 self.assertIn("ABC", body)
@@ -685,6 +683,84 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                     )
                 finally:
                     workbook.close()
+
+    def test_yahoo_scans_save_all_signal_rows_to_mongodb_instead_of_email(self):
+        signals = [
+            {
+                "symbol": "ABC",
+                "side": "BUY",
+                "date": "2026-11-18",
+                "price": 100.5,
+                "supertrend": 98.0,
+            },
+            {
+                "symbol": "XYZ",
+                "side": "SELL",
+                "date": "2026-11-18",
+                "price": 90.0,
+                "supertrend": 95.0,
+            },
+        ]
+
+        with (
+            patch.object(scheduler, "store_yahoo_scan_results") as save_scan,
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            for script_name, period in (("yfday", "daily"), ("yfweek", "weekly")):
+                output = (
+                    f"[SCAN RESULTS] Script={script_name} Period={period} "
+                    f"ScanDate=2026-11-19 "
+                    f"Results={json.dumps(signals, separators=(',', ':'))}"
+                )
+                scheduler.process_scan_results(
+                    script_name, output, script_config={"send_signal_emails": False}
+                )
+
+        self.assertEqual(
+            save_scan.call_args_list,
+            [
+                unittest.mock.call("yfday", "daily", "2026-11-19", signals),
+                unittest.mock.call("yfweek", "weekly", "2026-11-19", signals),
+            ],
+        )
+        send_email.assert_not_called()
+
+    def test_mongodb_scan_store_upserts_empty_scan_snapshots(self):
+        client = MagicMock()
+        collection = client["market_scans"]["scanner_results"]
+        mongo_client = Mock(return_value=client)
+        pymongo = SimpleNamespace(MongoClient=mongo_client)
+
+        with (
+            patch.dict("sys.modules", {"pymongo": pymongo}),
+            patch.dict(
+                "os.environ",
+                {
+                    "MONGODB_URI": "mongodb://example.invalid",
+                    "MONGODB_DATABASE": "market_scans",
+                    "MONGODB_COLLECTION": "scanner_results",
+                },
+            ),
+        ):
+            scheduler.store_yahoo_scan_results("yfday", "daily", "2026-11-19", [])
+
+        mongo_client.assert_called_once_with(
+            "mongodb://example.invalid", serverSelectionTimeoutMS=5000
+        )
+        client.admin.command.assert_called_once_with("ping")
+        document = collection.replace_one.call_args.args[1]
+        self.assertEqual(document["_id"], "yfday:daily:2026-11-19")
+        self.assertEqual(document["scanner"], "yfday")
+        self.assertEqual(document["period"], "daily")
+        self.assertEqual(document["scan_date"], "2026-11-19")
+        self.assertEqual(document["signals"], [])
+        self.assertEqual(document["signal_count"], 0)
+        collection.replace_one.assert_called_once_with(
+            {"_id": "yfday:daily:2026-11-19"},
+            document,
+            upsert=True,
+        )
+        client.close.assert_called_once_with()
 
     def test_yahoo_scanner_schedules(self):
         config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
@@ -1008,7 +1084,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         )
         workbook.close()
 
-    def test_daily_and_monthly_reports_append_multiple_signal_events(self):
+    def test_daily_events_are_kept_and_monthly_report_has_one_trade_row(self):
         signals = [
             (
                 "[TRADE SIGNAL] Script=SENSEXINTRA Side=BUY "
@@ -1035,13 +1111,122 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                     scheduler.append_trade_to_monthly_report("SENSEXINTRA", trade)
 
                 daily_path = temp_path / "trades_SENSEXINTRA_20261118.xlsx"
-                monthly_path = temp_path / "monthly" / "NIFTY_NOV.xlsx"
+                monthly_path = temp_path / "monthly" / "SENSEX_2026_11.xlsx"
                 self.assertEqual(scheduler._trade_report_summary(daily_path), (2, 1, 1, 0))
                 self.assertEqual(len(scheduler._trade_report_rows(daily_path)), 2)
-                self.assertEqual(
-                    len(scheduler._trade_report_rows(monthly_path, sheet_name="SENSEX")),
-                    2,
+                monthly_rows = scheduler._trade_report_rows(monthly_path)
+                self.assertEqual(len(monthly_rows), 1)
+                self.assertEqual(monthly_rows[0]["Buy Reason"], "Supertrend flip entry")
+                self.assertEqual(monthly_rows[0]["Sell Reason"], "LSL")
+                self.assertEqual(monthly_rows[0]["Real Order (YES/NO)"], "NO")
+
+    def test_monthly_report_uses_existing_position_and_red_warning_events(self):
+        buy = scheduler.parse_trade_signal(
+            "[TRADE SIGNAL] Script=NIFTYSupperBuy Side=BUY "
+            "Time=2026-11-18T11:19:00 Symbol=NIFTY-19Nov26-25400-PE "
+            "Strike=25400 Price=29.20 Qty=130 Reason=Supertrend entry OrderPlaced=YES"
+        )
+        sell = scheduler.parse_trade_signal(
+            "[TRADE SIGNAL] Script=NIFTYSupperBuy Side=SELL "
+            "Time=2026-11-18T13:21:00 Symbol=NIFTY-19Nov26-25400-PE "
+            "Strike=25400 Price=105.55 Qty=130 SellAt=105.55 PnL=9899.50 "
+            "HighestPrice=152.70 Reason=Supertrend exit OrderPlaced=NO"
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            with patch.object(scheduler, "MONTHLY_REPORT_DIR", Path(temp_dir)):
+                report_path = scheduler.append_trade_to_monthly_report("NIFTYSupperBuy", buy)
+                scheduler.process_monthly_position_track(
+                    "NIFTYSupperBuy",
+                    "[POSITION TRACK] Time=2026-11-18T11:20:00 "
+                    "Symbol=NIFTY-19Nov26-25400-PE CurrentPrice=45",
                 )
+                scheduler.process_monthly_option_snapshot(
+                    "NIFTYSupperBuy",
+                    "[2026-11-18 11:20:00] [OPTION] NIFTY-19Nov26-25400-PE "
+                    "Price=25 Open=30 Low=20 ST=28 Signal=NO_SIGNAL",
+                )
+                scheduler.process_monthly_position_track(
+                    "NIFTYSupperBuy",
+                    "[POSITION TRACK] Time=2026-11-18T11:21:00 "
+                    "Symbol=NIFTY-19Nov26-25400-PE CurrentPrice=152.70",
+                )
+                scheduler.process_monthly_position_track(
+                    "NIFTYSupperBuy",
+                    "[POSITION TRACK] Time=2026-11-18T11:22:00 "
+                    "Symbol=NIFTY-19Nov26-25400-PE CurrentPrice=180",
+                )
+                scheduler.process_monthly_red_candle(
+                    {
+                        "Script": "NIFTYSupperBuy",
+                        "Time": "2026-11-18T11:21:00",
+                        "Symbol": "NIFTY-19Nov26-25400-PE",
+                        "Strike": "25400",
+                        "Open": "30",
+                        "Close": "25",
+                    }
+                )
+                scheduler.process_monthly_red_candle(
+                    {
+                        "Script": "NIFTYSupperBuy",
+                        "Time": "2026-11-18T11:22:00",
+                        "Symbol": "NIFTY-19Nov26-25400-PE",
+                        "Strike": "25400",
+                        "Open": "101",
+                        "Close": "99",
+                    }
+                )
+                scheduler.append_trade_to_monthly_report("NIFTYSupperBuy", sell)
+                rows = scheduler._trade_report_rows(report_path)
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["Trade Date"], "2026-11-18")
+        self.assertEqual(row["CE/PE"], "PE")
+        self.assertEqual(row["Buy Time"], "11:19")
+        self.assertEqual(row["Sell Time"], "13:21")
+        self.assertEqual(row["Max Price"], 180)
+        self.assertEqual(row["Max Price Time"], "11:22")
+        self.assertEqual(row["First Red Candle Time"], "11:20")
+        self.assertEqual(row["PnL (INR)"], 9899.5)
+        self.assertEqual(row["Real Order (YES/NO)"], "YES")
+
+    def test_monthly_reports_are_emailed_then_rotated_once(self):
+        report_month = datetime(2026, 12, 1, 9, 0, tzinfo=scheduler.get_ist_time().tzinfo)
+        with TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(scheduler, "MONTHLY_REPORT_DIR", Path(temp_dir)),
+                patch.object(scheduler, "send_email_notification", return_value=True) as send_email,
+                patch.dict(
+                    scheduler.CONFIG["email_notifications"],
+                    {
+                        "daily_summary_recipients": ["gence@example.com"],
+                        "monthly_summary_recipients": [],
+                    },
+                ),
+            ):
+                previous_paths = scheduler._ensure_monthly_reports(
+                    datetime(2026, 11, 1, tzinfo=report_month.tzinfo)
+                )
+
+                self.assertTrue(scheduler.send_due_monthly_reports(report_month))
+
+                current_paths = [
+                    Path(temp_dir) / "NIFTY_2026_12.xlsx",
+                    Path(temp_dir) / "SENSEX_2026_12.xlsx",
+                ]
+                self.assertEqual(
+                    send_email.call_args.kwargs["attachment_paths"],
+                    previous_paths,
+                )
+                self.assertEqual(
+                    send_email.call_args.kwargs["recipients"],
+                    ["gence@example.com"],
+                )
+                self.assertTrue(all(path.exists() for path in current_paths))
+                self.assertTrue(all(not path.exists() for path in previous_paths))
+                self.assertFalse(scheduler.send_due_monthly_reports(report_month))
+                self.assertEqual(send_email.call_count, 1)
 
 
 if __name__ == "__main__":

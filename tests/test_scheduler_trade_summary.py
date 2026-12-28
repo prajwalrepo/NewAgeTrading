@@ -817,11 +817,11 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
     def test_yahoo_scanner_schedules(self):
         config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
 
-        self.assertEqual(config_data["scripts"]["yfday"]["run_time_start"], "22:00")
-        self.assertEqual(config_data["scripts"]["yfday"]["run_time_end"], "23:00")
-        self.assertEqual(config_data["scripts"]["yfweek"]["run_days"], ["SATURDAY"])
-        self.assertEqual(config_data["scripts"]["yfweek"]["run_time_start"], "08:00")
-        self.assertEqual(config_data["scripts"]["yfweek"]["run_time_end"], "08:30")
+        self.assertEqual(config_data["scripts"]["yfday"]["run_time_start"], "20:00")
+        self.assertEqual(config_data["scripts"]["yfday"]["run_time_end"], "21:00")
+        self.assertEqual(config_data["scripts"]["yfweek"]["run_days"], ["FRIDAY"])
+        self.assertEqual(config_data["scripts"]["yfweek"]["run_time_start"], "20:00")
+        self.assertEqual(config_data["scripts"]["yfweek"]["run_time_end"], "20:30")
 
     def test_sell_highest_price_is_parsed(self):
         signal = (

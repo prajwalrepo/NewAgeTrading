@@ -227,26 +227,26 @@
       "description": "Yahoo Finance daily-candle Supertrend scanner",
       "enabled": true,
       "run_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
-      "run_time_start": "22:00",
-      "run_time_end": "23:00",
+      "run_time_start": "20:00",
+      "run_time_end": "21:00",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
       "send_signal_emails": false,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs on weekdays from 22:00 to 23:00 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
+      "notes": "Runs on weekdays from 20:00 to 21:00 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
     },
     "yfweek": {
       "script_name": "yfweek.py",
       "description": "Yahoo Finance weekly-candle Supertrend scanner",
       "enabled": true,
-      "run_days": ["SATURDAY"],
-      "run_time_start": "08:00",
-      "run_time_end": "08:30",
+      "run_days": ["FRIDAY"],
+      "run_time_start": "20:00",
+      "run_time_end": "20:30",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
       "send_signal_emails": false,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs every Saturday from 08:00 to 08:30 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
+      "notes": "Runs every Friday from 20:00 to 20:30 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
     }
   },
 

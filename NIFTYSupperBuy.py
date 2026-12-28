@@ -45,6 +45,9 @@ CONFIG = {
     "allocation_per_trade": 35000,
     "milestone_points": 15,
     "milestone_points_by_side": {"CE": 15, "PE": 15},
+    # 0 disables the corresponding daily cap. Loss is a positive amount (for example 5000).
+    "max_profit_per_day": 6000,
+    "max_loss_per_day": 5000,
     "enable_actual_trade": True,
     "api_rate_limit_retry_delay": 5,
     "api_rate_limit_max_retries": 3,
@@ -511,7 +514,16 @@ def _place_live_sell(api, config, position, price):
     details = api.get_order_detail(groww_order_id=order_id, segment=api.SEGMENT_FNO)
     final_status = str(details.get("order_status", "UNKNOWN")).upper()
     if final_status not in {"EXECUTED", "COMPLETED", "DELIVERY_AWAITED"}:
-        raise RuntimeError(f"SELL order {order_id} did not execute; status={final_status}")
+        reason = (
+            details.get("message")
+            or details.get("remark")
+            or details.get("rejection_reason")
+            or "no details"
+        )
+        raise RuntimeError(
+            f"SELL order {order_id} did not execute; "
+            f"status={final_status}; reason={reason}"
+        )
     fill_price = float(details.get("average_fill_price") or details.get("price") or price)
     return fill_price, str(order_id)
 
@@ -521,6 +533,8 @@ def _emit_trade_signal(
     buy_price=None, sell_price=None, pnl=None, signal_time=None,
 ):
     signal_time = signal_time or _now_ist(config).strftime("%Y-%m-%dT%H:%M:%S")
+    if side.upper() == "SELL" and pnl is not None:
+        _record_realized_pnl(config, float(pnl), signal_time, contract, quantity)
     highest_price = (
         contract.get("milestone_peak_price", contract.get("highest_price"))
         if side.upper() == "SELL"
@@ -590,10 +604,78 @@ def _clear_live_state(config):
         _log(config, f"[STATE ERROR] Failed to clear position state: {exc}")
 
 
+def _daily_pnl_path(config):
+    return Path(__file__).parent / "logs" / f"{config['script_name']}.daily_pnl.json"
+
+
+def _load_daily_pnl(config):
+    today = _now_ist(config).strftime("%Y-%m-%d")
+    path = _daily_pnl_path(config)
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        state = {}
+    except (json.JSONDecodeError, OSError) as exc:
+        _log(config, f"[STATE ERROR] Failed to load daily P&L state: {exc}")
+        raise RuntimeError(f"Unable to load daily P&L state from {path}") from exc
+    if not isinstance(state, dict) or state.get("date") != today:
+        state = {"date": today, "realized_pnl": 0.0, "trades": []}
+    else:
+        try:
+            state["realized_pnl"] = float(state["realized_pnl"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid daily P&L value in {path}") from exc
+        if not isinstance(state.get("trades"), list):
+            raise RuntimeError(f"Invalid daily P&L trade list in {path}")
+    return state
+
+
+def _save_daily_pnl(config, state):
+    path = _daily_pnl_path(config)
+    try:
+        path.parent.mkdir(exist_ok=True)
+        temporary_path = path.with_suffix(".tmp")
+        temporary_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        os.replace(temporary_path, path)
+    except OSError as exc:
+        _log(config, f"[STATE ERROR] Failed to save daily P&L state: {exc}")
+        raise RuntimeError(f"Unable to save daily P&L state to {path}") from exc
+
+
+def _record_realized_pnl(config, pnl, signal_time, contract, quantity):
+    state = _load_daily_pnl(config)
+    trade_key = (
+        f"{signal_time}|{contract.get('candle_symbol', '')}|"
+        f"{float(pnl):.2f}|{int(quantity)}"
+    )
+    if trade_key in state["trades"]:
+        return float(state["realized_pnl"])
+    state["trades"].append(trade_key)
+    state["realized_pnl"] += pnl
+    _save_daily_pnl(config, state)
+    _log(
+        config,
+        f"[DAILY P&L] Date={state['date']} RealizedPnL={state['realized_pnl']:.2f}",
+    )
+    return float(state["realized_pnl"])
+
+
+def _daily_stop_reason(config):
+    state = _load_daily_pnl(config)
+    realized_pnl = float(state["realized_pnl"])
+    max_profit = float(config.get("max_profit_per_day") or 0)
+    max_loss = float(config.get("max_loss_per_day") or 0)
+    if max_profit > 0 and realized_pnl >= max_profit:
+        return f"daily profit cap reached: P&L {realized_pnl:.2f} >= {max_profit:.2f}"
+    if max_loss > 0 and realized_pnl <= -max_loss:
+        return f"daily loss cap reached: P&L {realized_pnl:.2f} <= {-max_loss:.2f}"
+    return None
+
+
 def _wait_for_next_candle(config):
     now = _now_ist(config)
-    remainder = now.minute % INTERVAL_MINUTES
-    minutes_to_next_candle = INTERVAL_MINUTES if remainder == 0 else INTERVAL_MINUTES - remainder
+    market_open_offset = (now.minute - 15) % INTERVAL_MINUTES
+    minutes_to_next_candle = 2 if market_open_offset == 0 else 1
     seconds = minutes_to_next_candle * 60 - now.second + 2
     time.sleep(max(seconds, 1))
 
@@ -604,6 +686,13 @@ def _close_position_at_run_end(api, config, position, dry_run):
 
     is_live = config["enable_actual_trade"] and not dry_run and not position.get("paper_only", False)
     if is_live:
+        if not position.get("strategy_managed", False):
+            _log(
+                config,
+                f"[RUN-END POSITION LEFT OPEN] {position['order_symbol']} "
+                "is externally managed; no sell order submitted",
+            )
+            return
         live_position = next(
             (
                 item for item in _get_live_positions(api, config)
@@ -752,12 +841,19 @@ def _monitor_position(api, config, position, option_frame, dry_run):
     _log(
         config,
         f"[POSITION TRACK] Time={_now_ist(config).strftime('%Y-%m-%dT%H:%M:%S')} "
-        f"Mode={mode} Status=OPEN Symbol={position['order_symbol']} Side={position['side']} "
+        f"Mode={mode} Management={'STRATEGY' if position.get('strategy_managed', False) else 'MANUAL'} "
+        f"Status=OPEN Symbol={position['order_symbol']} Side={position['side']} "
         f"Qty={quantity} BuyAt={entry_price:.2f} CurrentPrice={option_price:.2f} "
         f"UnrealizedPnL={unrealized_pnl:.2f} PnLPercent={pnl_percent:.2f}%",
     )
     if direction[-1] == -1:
         if config["enable_actual_trade"] and not dry_run and not position.get("paper_only", False):
+            if not position.get("strategy_managed", False):
+                _log(
+                    config,
+                    f"[AUTO EXIT SKIPPED] {position['order_symbol']} is externally managed",
+                )
+                return False
             try:
                 exit_price, order_id = _place_live_sell(api, config, position, option_price)
             except Exception as exc:
@@ -903,6 +999,11 @@ def _make_live_position(config, live_record, prior_state=None):
             "next_drawdown_milestone": _milestone_step(config, "CE" if live_record["order_symbol"].endswith("CE") else "PE"),
             "sell_alert_sent": False,
             "monitorable": False,
+            "strategy_managed": bool(
+                prior_state
+                and prior_state.get("order_symbol") == live_record["order_symbol"]
+                and prior_state.get("strategy_managed", False)
+            ),
         }
     position = {
         **contract,
@@ -916,6 +1017,7 @@ def _make_live_position(config, live_record, prior_state=None):
         "next_drawdown_milestone": _milestone_step(config, contract["side"]),
         "sell_alert_sent": False,
         "monitorable": True,
+        "strategy_managed": False,
     }
     if prior_state and prior_state.get("order_symbol") == live_record["order_symbol"]:
         for key in (
@@ -931,6 +1033,7 @@ def _make_live_position(config, live_record, prior_state=None):
             "sell_alert_sent",
             "entry_signal_candle_time",
             "next_candle_warning_checked",
+            "strategy_managed",
         ):
             if key in prior_state:
                 position[key] = prior_state[key]
@@ -1002,6 +1105,7 @@ def run_strategy(config, dry_run=False):
     last_index_candle = None
     last_block_warning = None
     last_unknown_position_warning = None
+    daily_stop_logged = False
     pending_state = _load_live_state(config) if config["enable_actual_trade"] and not dry_run else None
 
     while True:
@@ -1018,10 +1122,7 @@ def run_strategy(config, dry_run=False):
             except Exception as exc:
                 _log(config, f"[RUN-END EXIT ERROR] {type(exc).__name__}: {exc}")
                 raise
-            _log(
-                config,
-                f"[STRATEGY COMPLETE] All open positions closed at {config['run_end_time']} IST",
-            )
+            _log(config, f"[STRATEGY COMPLETE] Run-end processing completed at {config['run_end_time']} IST")
             _log(config, "[STOPPED] End of configured run window")
             return
         if now.time() < start_time:
@@ -1204,7 +1305,13 @@ def run_strategy(config, dry_run=False):
                     last_block_warning = active_position["order_symbol"]
 
             allow_entries = now.time() < entry_end_time
+            daily_stop_reason = _daily_stop_reason(config)
+            if daily_stop_reason and not daily_stop_logged:
+                _log(config, f"[NEW ORDERS BLOCKED] {daily_stop_reason}")
+                daily_stop_logged = True
             if not active_position and allow_entries and (
+                daily_stop_reason is None
+            ) and (
                 not (config["enable_actual_trade"] and not dry_run and live_positions)
             ):
                 selected = None
@@ -1252,6 +1359,7 @@ def run_strategy(config, dry_run=False):
                         "sell_alert_sent": False,
                         "monitorable": True,
                         "paper_only": paper,
+                        "strategy_managed": True,
                     }
                     if not paper:
                         active_position["initial_qty"] = quantity
@@ -1295,6 +1403,8 @@ def _apply_scheduler_overrides(config):
         "run_end_time",
         "milestone_points",
         "milestone_points_by_side",
+        "max_profit_per_day",
+        "max_loss_per_day",
         "enable_actual_trade",
         "api_rate_limit_retry_delay",
         "api_rate_limit_max_retries",
@@ -1307,6 +1417,9 @@ def _apply_scheduler_overrides(config):
     for key in ("factor", "allocation_per_trade"):
         if not isinstance(config[key], (int, float)) or isinstance(config[key], bool) or config[key] <= 0:
             raise ValueError(f"{key} must be a positive number in scripts.{config['script_name']}")
+    for key in ("max_profit_per_day", "max_loss_per_day"):
+        if not isinstance(config[key], (int, float)) or isinstance(config[key], bool) or config[key] < 0:
+            raise ValueError(f"{key} must be a non-negative number in scripts.{config['script_name']}")
     if not isinstance(config["enable_actual_trade"], bool):
         raise ValueError(f"enable_actual_trade must be true or false in scripts.{config['script_name']}")
     if (

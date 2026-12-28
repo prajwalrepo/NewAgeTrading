@@ -93,7 +93,7 @@
 
     "NIFTYSupperBuy": {
       "script_name": "NIFTYSupperBuy.py",
-      "description": "NIFTY 1-minute Supertrend long-option strategy",
+      "description": "NIFTY 2-minute Supertrend long-option strategy",
       "enabled": true,
       "run_days": ["MONDAY", "TUESDAY", "FRIDAY"],
       "run_time_start": "09:30",
@@ -104,6 +104,8 @@
       "entry_window_end": "15:10",
       "run_end_time": "15:15",
       "lot_size": 65,
+      "max_profit_per_day": 6000,
+      "max_loss_per_day": 5000,
       "milestone_points_by_side": {
         "CE": 15,
         "PE": 15
@@ -114,12 +116,12 @@
       "strike_step": 50,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Monday, Tuesday, and Friday with an entry window from 09:30 to 15:10 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 1-minute option candles; milestone emails trigger every 15 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Monday, Tuesday, and Friday with an entry window from 09:30 to 15:10 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 2-minute option candles aligned from market open at 09:15 (odd-minute candle timestamps); milestone emails trigger every 15 option points up from entry and down from the running peak. A 6,000 realized profit cap and 5,000 realized loss cap block new entries only after the open position exits; neither cap triggers or changes position exits. Set either cap to 0 to disable it. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "SENSEXSupperBuy": {
       "script_name": "SENSEXSupperBuy.py",
-      "description": "SENSEX 1-minute Supertrend long-option strategy",
+      "description": "SENSEX 2-minute Supertrend long-option strategy",
       "enabled": true,
       "run_days": ["WEDNESDAY", "THURSDAY"],
       "run_time_start": "09:30",
@@ -130,6 +132,8 @@
       "entry_window_end": "15:15",
       "run_end_time": "15:15",
       "lot_size": 20,
+      "max_profit_per_day": 6000,
+      "max_loss_per_day": 5000,
       "milestone_points_by_side": {
         "CE": 20,
         "PE": 20
@@ -140,7 +144,7 @@
       "strike_step": 100,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Wednesday and Thursday with live order entry from 09:30 to 15:15 IST; the scheduler allows until 15:16 for the scheduled close-out to complete. BUY confirmation uses two closed 1-minute option candles; milestone emails trigger every 20 option points up from entry and down from the running peak. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Wednesday and Thursday with live order entry from 09:30 to 15:15 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 2-minute option candles aligned from market open at 09:15 (odd-minute candle timestamps); milestone emails trigger every 20 option points up from entry and down from the running peak. A 6,000 realized profit cap and 5,000 realized loss cap block new entries only after the open position exits; neither cap triggers or changes position exits. Set either cap to 0 to disable it. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "320trade": {

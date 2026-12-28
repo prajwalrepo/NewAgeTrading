@@ -18,6 +18,58 @@ import scheduler
 
 
 class SchedulerTradeSummaryTests(unittest.TestCase):
+    def test_superbuy_manual_positions_are_not_auto_sold(self):
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                config = strategy.CONFIG
+                order_symbol = (
+                    f"{config['index_symbol']}{config['order_expiry'][0]}25150PE"
+                )
+                live_record = {
+                    "order_symbol": order_symbol,
+                    "qty": 130,
+                    "entry_price": 51.22,
+                }
+                position = strategy._make_live_position(config, live_record)
+                self.assertFalse(position["strategy_managed"])
+
+                frame = pd.DataFrame(
+                    {"close": [48.25], "date": ["2026-12-28T09:56:00"]}
+                )
+                api = Mock()
+                with (
+                    patch.object(strategy, "supertrend", return_value=(None, [-1])),
+                    patch.object(strategy, "_log"),
+                    patch.object(strategy, "_check_next_candle_warning", return_value=None),
+                    patch.object(strategy, "_place_live_sell") as place_sell,
+                ):
+                    self.assertFalse(
+                        strategy._monitor_position(api, config, position, frame, False)
+                    )
+                place_sell.assert_not_called()
+                self.assertNotIn("exit_report", position)
+
+                strategy._close_position_at_run_end(api, config, position, False)
+                api.place_order.assert_not_called()
+
+    def test_superbuy_live_state_preserves_strategy_ownership(self):
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                config = strategy.CONFIG
+                order_symbol = (
+                    f"{config['index_symbol']}{config['order_expiry'][0]}25150PE"
+                )
+                position = strategy._make_live_position(
+                    config,
+                    {
+                        "order_symbol": order_symbol,
+                        "qty": 130,
+                        "entry_price": 51.22,
+                    },
+                    {"order_symbol": order_symbol, "strategy_managed": True},
+                )
+                self.assertTrue(position["strategy_managed"])
+
     def test_superbuy_manual_exit_reconciliation_uses_supported_trade_page_size(self):
         api = Mock()
         api.SEGMENT_FNO = "FNO"
@@ -1227,6 +1279,58 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 self.assertTrue(all(not path.exists() for path in previous_paths))
                 self.assertFalse(scheduler.send_due_monthly_reports(report_month))
                 self.assertEqual(send_email.call_count, 1)
+
+    def test_monthly_report_does_not_send_after_first_day(self):
+        report_day = datetime(2026, 12, 2, 10, 0, tzinfo=scheduler.get_ist_time().tzinfo)
+        with TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(scheduler, "MONTHLY_REPORT_DIR", Path(temp_dir)),
+                patch.object(scheduler, "send_email_notification") as send_email,
+                patch.object(scheduler, "_ensure_monthly_reports") as ensure_reports,
+            ):
+                self.assertFalse(scheduler.send_due_monthly_reports(report_day))
+                send_email.assert_not_called()
+                ensure_reports.assert_not_called()
+
+    def test_monthly_report_email_failure_keeps_workbooks_and_alerts_once(self):
+        report_day = datetime(2026, 12, 1, 10, 0, tzinfo=scheduler.get_ist_time().tzinfo)
+        with TemporaryDirectory() as temp_dir:
+            report_dir = Path(temp_dir)
+            attachments = [
+                report_dir / "NIFTY_2026_11.xlsx",
+                report_dir / "SENSEX_2026_11.xlsx",
+            ]
+            for attachment in attachments:
+                attachment.write_text("workbook", encoding="utf-8")
+            with (
+                patch.object(scheduler, "MONTHLY_REPORT_DIR", report_dir),
+                patch.object(scheduler, "_ensure_monthly_reports", return_value=attachments),
+                patch.object(
+                    scheduler,
+                    "send_email_notification",
+                    side_effect=[False, True, False],
+                ) as send_email,
+                patch.dict(
+                    scheduler.CONFIG["email_notifications"],
+                    {
+                        "error_recipients": ["alerts@example.com"],
+                        "monthly_summary_recipients": [],
+                        "daily_summary_recipients": ["summary@example.com"],
+                    },
+                ),
+            ):
+                self.assertFalse(scheduler.send_due_monthly_reports(report_day))
+                self.assertTrue(all(path.exists() for path in attachments))
+                alert_call = send_email.call_args_list[1]
+                self.assertIn("MONTHLY REPORT ERROR", alert_call.args[0])
+                self.assertIn(str(attachments[0]), alert_call.args[1])
+                self.assertEqual(
+                    alert_call.kwargs["recipients"],
+                    ["alerts@example.com"],
+                )
+                self.assertFalse(scheduler.send_due_monthly_reports(report_day))
+                self.assertEqual(send_email.call_count, 3)
+                self.assertTrue(all(path.exists() for path in attachments))
 
 
 if __name__ == "__main__":

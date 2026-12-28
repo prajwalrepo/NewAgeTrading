@@ -1749,14 +1749,14 @@ def _ensure_monthly_reports(report_month):
 
 
 def send_due_monthly_reports(now=None):
-    """Email last month's NIFTY and SENSEX workbooks once after 09:00 IST."""
+    """Email last month's NIFTY and SENSEX workbooks after 09:00 IST on day one."""
     now = now or get_ist_time()
     report_timezone = timezone(timedelta(minutes=CONFIG["timezone_offset_minutes"]))
     if now.tzinfo is None:
         now = now.replace(tzinfo=report_timezone)
     else:
         now = now.astimezone(report_timezone)
-    if now.day == 1 and now.hour < 9:
+    if now.day != 1 or now.hour < 9:
         return False
 
     current_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -1782,6 +1782,45 @@ def send_due_monthly_reports(now=None):
         attachment_paths=attachments,
     )
     if not sent:
+        attachment_list = "\n".join(str(path) for path in attachments)
+        logger.error(
+            "[MONTHLY REPORT] Failed to email %s reports; workbooks retained: %s",
+            month_id,
+            attachment_list,
+        )
+        failure_marker = MONTHLY_REPORT_DIR / f"failure_alert_attempted_{month_id}.json"
+        if not failure_marker.exists():
+            error_recipients = email_cfg.get("error_recipients") or recipients
+            alert_sent = send_email_notification(
+                f"[MONTHLY REPORT ERROR] {previous_month.strftime('%B %Y')}",
+                f"Unable to email the monthly NIFTY and SENSEX trade reports for "
+                f"{previous_month.strftime('%B %Y')}.\n"
+                f"The Excel files were kept in the logs directory:\n{attachment_list}",
+                recipients=error_recipients,
+                high_priority=True,
+            )
+            if not alert_sent:
+                logger.error(
+                    "[MONTHLY REPORT] Failed to email the delivery error alert for %s",
+                    month_id,
+                )
+            try:
+                failure_marker.write_text(
+                    json.dumps(
+                        {
+                            "attempted_at": now.isoformat(),
+                            "alert_sent": bool(alert_sent),
+                        },
+                        separators=(",", ":"),
+                    ),
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                logger.error(
+                    "[MONTHLY REPORT] Failed to record error-alert attempt for %s: %s",
+                    month_id,
+                    exc,
+                )
         return False
 
     temporary_marker = sent_marker.with_suffix(".tmp")

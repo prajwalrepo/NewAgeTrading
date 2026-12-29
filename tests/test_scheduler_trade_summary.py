@@ -18,7 +18,7 @@ import scheduler
 
 
 class SchedulerTradeSummaryTests(unittest.TestCase):
-    def test_gold_fetches_one_minute_candles(self):
+    def test_gold_fetches_two_minute_candles(self):
         api = Mock()
         api.EXCHANGE_MCX = "MCX"
         candle_frame = pd.DataFrame(
@@ -28,7 +28,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             }
         )
         with (
-            patch.dict(GOLDMINI.CONFIG, {"candle_interval": "1M"}),
+            patch.dict(GOLDMINI.CONFIG, {"candle_interval": "2M"}),
             patch.object(GOLDMINI, "growwapi", api),
             patch.object(GOLDMINI, "_resolve_segment_constant", return_value="COM"),
             patch.object(GOLDMINI, "_get_cached_candles", return_value=(None, None)),
@@ -44,8 +44,47 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertEqual(len(candles), 12)
         self.assertEqual(
             api.get_historical_candles.call_args.kwargs["candle_interval"],
-            "1minute",
+            "2minute",
         )
+
+    def test_duplicate_email_send_is_suppressed_for_all_notifications(self):
+        scheduler.EMAIL_SEND_GUARD.clear()
+        with (
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {
+                    "enabled": True,
+                    "smtp_username": "gencinvestor@gmail.com",
+                    "smtp_password": "test-password",
+                    "from_email": "gencinvestor@gmail.com",
+                    "to_emails": ["recipient@example.com", "RECIPIENT@example.com"],
+                },
+            ),
+            patch.object(scheduler.smtplib, "SMTP_SSL") as smtp_ssl,
+        ):
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            first = scheduler.send_email_notification(
+                "[PAPER TRADE] GOLD BUY", "body", high_priority=True
+            )
+            different = scheduler.send_email_notification(
+                "[PAPER TRADE] GOLD BUY", "body with updated details"
+            )
+            duplicate = scheduler.send_email_notification(
+                "[PAPER TRADE] GOLD BUY", "body"
+            )
+
+        self.assertTrue(first)
+        self.assertTrue(different)
+        self.assertFalse(duplicate)
+        self.assertEqual(
+            smtp.send_message.call_args_list[0].args[0]["To"],
+            "recipient@example.com",
+        )
+        self.assertEqual(
+            smtp.send_message.call_args_list[0].args[0]["X-Priority"],
+            "1",
+        )
+        self.assertEqual(smtp.send_message.call_count, 2)
 
     def test_superbuy_manual_positions_are_not_auto_sold(self):
         for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
@@ -383,6 +422,36 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         self.assertIn("Move=+30.00", output.getvalue())
         sell.assert_not_called()
 
+    def test_gold_sell_removes_symbol_from_milestone_tracking(self):
+        symbol = "GOLDM-29Dec26-124000-PE"
+        position = {
+            "status": "OPEN",
+            "entry_price": 254.50,
+            "highest_price": 254.50,
+            "qty": 10,
+            "order_symbol": "GOLDM_ORDER",
+            "side": "PE",
+            "strike": 124000,
+        }
+        with (
+            patch.object(GOLDMINI, "positions", {symbol: position}),
+            patch.object(GOLDMINI, "debug_signal_positions", {symbol: dict(position)}),
+            patch.dict(GOLDMINI.exit_attempt_tracker, {}, clear=True),
+            patch.dict(GOLDMINI.pullback_reentry_tracker, {}, clear=True),
+            patch.dict(GOLDMINI.side_cooldown_tracker, {"CE": 0, "PE": 0}),
+            patch.dict(GOLDMINI.candle_to_side, {symbol: "PE"}),
+            patch.dict(
+                GOLDMINI.CONFIG,
+                {
+                    "enable_actual_trade": False,
+                    "exit_order_cooldown_sec": 0,
+                    "pullback_reentry_enabled": False,
+                },
+            ),
+        ):
+            GOLDMINI.place_sell_order(symbol, "GOLDM_ORDER", 750.0, reason="DIRECTION_CHANGE")
+            self.assertNotIn(symbol, GOLDMINI.debug_signal_positions)
+
     def test_commodity_price_move_subject_is_compact(self):
         line = (
             "[PRICE MILESTONE] Script=GOLDMINI Time=2026-12-23T16:00:00 "
@@ -692,6 +761,80 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["PnL"], 300)
+
+    def test_index_sell_result_does_not_send_a_second_email(self):
+        for script_name, symbol, strike in (
+            ("NIFTYIntra", "NIFTY-29Dec26-25000-CE", "25000"),
+            ("SENSEXINTRA", "SENSEX-31Dec26-82000-PE", "82000"),
+        ):
+            with self.subTest(script_name=script_name):
+                signal = (
+                    f"[TRADE SIGNAL] Script={script_name} Side=SELL "
+                    f"Time=2026-12-29T15:30:00 Symbol={symbol} "
+                    f"Strike={strike} Price=80.00 SellAt=80.00 PnL=300 "
+                    "Reason=exit OrderPlaced=NO"
+                )
+                result = (
+                    f"[TRADE RESULT] Script={script_name} Side=SELL "
+                    f"Symbol={symbol} Strike={strike} BuyAt=50.00 "
+                    "SellAt=80.00 PnL=300"
+                )
+                with (
+                    patch.dict(scheduler.TRADE_EVENT_EMAIL_GUARD, {}, clear=True),
+                    patch.dict(
+                        scheduler.CONFIG["email_notifications"],
+                        {"send_on_signals": True},
+                    ),
+                    patch.object(scheduler, "get_ist_time", return_value=datetime(2026, 12, 29, 15, 30, 3)),
+                    patch.object(
+                        scheduler,
+                        "append_trade_to_report",
+                        return_value=(Path("trades.xlsx"), True),
+                    ),
+                    patch.object(scheduler, "append_trade_to_monthly_report"),
+                    patch.object(scheduler, "send_email_notification") as send_email,
+                ):
+                    scheduler.process_trade_signal(
+                        script_name, signal, {"send_signal_emails": True}
+                    )
+                    scheduler.process_trade_result(
+                        script_name, result, {"send_signal_emails": True}
+                    )
+
+                send_email.assert_called_once()
+
+    def test_buy_signal_after_order_confirmation_sends_one_email(self):
+        confirmation = (
+            "[2026-12-29 10:00:01] [PAPER BUY TRACKED] "
+            "NIFTY-29Dec26-25000-CE Qty=50 Price=80.00"
+        )
+        signal = (
+            "[TRADE SIGNAL] Script=NIFTYIntra Side=BUY "
+            "Time=2026-12-29T15:30:02 Symbol=NIFTY-29Dec26-25000-CE "
+            "Strike=25000 Price=80.00 Qty=50 Reason=entry OrderPlaced=NO"
+        )
+        with (
+            patch.dict(scheduler.TRADE_EVENT_EMAIL_GUARD, {}, clear=True),
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {"send_on_signals": True},
+            ),
+            patch.object(
+                scheduler,
+                "append_trade_to_report",
+                return_value=(Path("trades.xlsx"), True),
+            ),
+            patch.object(scheduler, "append_trade_to_monthly_report"),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.process_order_confirmation(
+                "NIFTYIntra", confirmation, {"send_signal_emails": True}
+            )
+            scheduler.process_trade_signal(
+                "NIFTYIntra", signal, {"send_signal_emails": True}
+            )
+
+        send_email.assert_called_once()
 
     def test_clean_script_exit_sends_normal_completion_summary(self):
         process = Mock()

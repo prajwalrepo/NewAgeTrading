@@ -61,7 +61,7 @@ CONFIG = {
     "strike_start": 50000,
     "strike_end": 250000,
 
-    "candle_interval": "1M",
+    "candle_interval": "2M",
     "atr_period": 10,
     "factor": 3.0,
 
@@ -1355,6 +1355,7 @@ def place_sell_order(candle_symbol, order_symbol, price, reason="Manual", qty=No
         positions[candle_symbol]["status"] = "CLOSED"
         positions[candle_symbol]["exit_price"] = exec_price
         positions[candle_symbol]["qty"] = 0
+        debug_signal_positions.pop(candle_symbol, None)
         arm_pullback_reentry(candle_symbol, reason, exec_price)
         side = candle_to_side.get(candle_symbol)
         if side in side_cooldown_tracker:

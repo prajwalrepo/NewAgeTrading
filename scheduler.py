@@ -435,27 +435,47 @@ def send_email_notification(
         logger.warning("[EMAIL] Skipping email; SMTP credentials are missing")
         return False
 
-    email_key = None
-    if str(subject).startswith("[DAILY SUMMARY]"):
-        recipient_key = tuple(str(recipient).strip().lower() for recipient in recipients)
-        email_key = (
-            subject,
-            recipient_key,
-        )
-        now = time.monotonic()
-        with EMAIL_SEND_GUARD_LOCK:
-            previous_sent_at = EMAIL_SEND_GUARD.get(email_key)
-            expired_keys = [
-                key for key, sent_at in EMAIL_SEND_GUARD.items()
-                if now - sent_at >= (
-                    86400 if str(key[0]).startswith("[DAILY SUMMARY]") else 300
-                )
-            ]
-            for key in expired_keys:
-                EMAIL_SEND_GUARD.pop(key, None)
-            if previous_sent_at is not None:
-                logger.info("[EMAIL] Suppressed duplicate email: %s", subject)
-                return False
+    unique_recipients = []
+    seen_recipients = set()
+    for recipient in recipients:
+        normalized_recipient = str(recipient).strip()
+        recipient_key_part = normalized_recipient.lower()
+        if normalized_recipient and recipient_key_part not in seen_recipients:
+            unique_recipients.append(normalized_recipient)
+            seen_recipients.add(recipient_key_part)
+    recipients = unique_recipients
+    if not recipients:
+        logger.warning("[EMAIL] Skipping email; SMTP host, sender, or recipients are missing")
+        return False
+
+    recipient_key = tuple(sorted(seen_recipients))
+    is_daily_summary = str(subject).startswith("[DAILY SUMMARY]")
+    attachment_key = []
+    for attachment_path in list(attachment_paths or []) + (
+        [attachment_path] if attachment_path is not None else []
+    ):
+        attachment = Path(attachment_path)
+        if attachment.exists():
+            stat = attachment.stat()
+            attachment_key.append((str(attachment), stat.st_size, stat.st_mtime_ns))
+        else:
+            attachment_key.append(str(attachment))
+
+    if is_daily_summary:
+        email_key = (subject, recipient_key)
+    else:
+        payload_key = hashlib.sha256(
+            json.dumps(
+                [
+                    str(body),
+                    str(html_body or ""),
+                    attachment_key,
+                ],
+                ensure_ascii=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        email_key = (subject, recipient_key, payload_key)
 
     message = EmailMessage()
     message["Subject"] = subject
@@ -486,11 +506,20 @@ def send_email_notification(
                     filename=attachment.name,
                 )
 
-    # Add high-priority headers if flagged
-    if high_priority:
-        message["X-Priority"] = "1"
-        message["X-MSMail-Priority"] = "High"
-        message["Importance"] = "high"
+    now = time.monotonic()
+    with EMAIL_SEND_GUARD_LOCK:
+        expired_keys = [
+            key for key, sent_at in EMAIL_SEND_GUARD.items()
+            if now - sent_at >= (
+                86400 if str(key[0]).startswith("[DAILY SUMMARY]") else 300
+            )
+        ]
+        for key in expired_keys:
+            EMAIL_SEND_GUARD.pop(key, None)
+        if email_key in EMAIL_SEND_GUARD:
+            logger.info("[EMAIL] Suppressed duplicate email: %s", subject)
+            return False
+        EMAIL_SEND_GUARD[email_key] = now
 
     try:
         if email_cfg.get("use_ssl", True):
@@ -502,15 +531,18 @@ def send_email_notification(
                 smtp.starttls()
                 smtp.login(smtp_username, smtp_password)
                 smtp.send_message(message)
-        if email_key is not None:
-            with EMAIL_SEND_GUARD_LOCK:
-                EMAIL_SEND_GUARD[email_key] = time.monotonic()
+        with EMAIL_SEND_GUARD_LOCK:
+            EMAIL_SEND_GUARD[email_key] = time.monotonic()
         logger.info(f"[EMAIL] Sent: {subject}")
         return True
     except KeyboardInterrupt:
+        with EMAIL_SEND_GUARD_LOCK:
+            EMAIL_SEND_GUARD.pop(email_key, None)
         logger.warning(f"[EMAIL] Interrupted while sending '{subject}'")
         return False
     except Exception as exc:
+        with EMAIL_SEND_GUARD_LOCK:
+            EMAIL_SEND_GUARD.pop(email_key, None)
         logger.error(f"[EMAIL] Failed to send '{subject}': {exc}")
         return False
 
@@ -2147,7 +2179,7 @@ def email_trade_signal(config_key, trade, report_path=None):
     send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
 
 
-def process_trade_signal(config_key, output_line, script_config=None):
+def process_trade_signal(config_key, output_line, script_config=None, suppress_email=False):
     """Record each unique trade signal and optionally email it immediately."""
     trade = parse_trade_signal(output_line)
     if trade is None:
@@ -2178,8 +2210,23 @@ def process_trade_signal(config_key, output_line, script_config=None):
 
     send_on_signals = CONFIG.get("email_notifications", {}).get("send_on_signals", False)
     script_emails_enabled = not script_config or script_config.get("send_signal_emails", True)
-    if (is_new or str(trade.get("Reason", "")) == "Trade result") and send_on_signals and script_emails_enabled:
-        TRADE_EVENT_EMAIL_GUARD[dedupe_key] = True
+    should_email = (
+        (is_new or str(trade.get("Reason", "")) == "Trade result")
+        and send_on_signals
+        and script_emails_enabled
+        and not suppress_email
+    )
+    if should_email and _matching_trade_email_was_sent(
+        trade.get("Script") or config_key,
+        trade.get("Symbol"),
+        trade.get("Side"),
+        trade.get("Strike"),
+        trade.get("Price"),
+        trade.get("Time"),
+    ):
+        return
+    if should_email:
+        TRADE_EVENT_EMAIL_GUARD[dedupe_key] = time.monotonic()
         if len(TRADE_EVENT_EMAIL_GUARD) > 5000:
             for old_key in list(TRADE_EVENT_EMAIL_GUARD.keys())[:1000]:
                 TRADE_EVENT_EMAIL_GUARD.pop(old_key, None)
@@ -2188,9 +2235,8 @@ def process_trade_signal(config_key, output_line, script_config=None):
 
 def _matching_trade_email_was_sent(script_name, symbol, side, strike, price, event_time):
     event_datetime = _parse_report_datetime(event_time)
-    if event_datetime is None:
-        return False
-    for key in TRADE_EVENT_EMAIL_GUARD:
+    now = time.monotonic()
+    for key, sent_at in TRADE_EVENT_EMAIL_GUARD.items():
         if (
             key[0] != str(script_name or "").upper()
             or key[1] != symbol
@@ -2199,8 +2245,14 @@ def _matching_trade_email_was_sent(script_name, symbol, side, strike, price, eve
             or _to_float_text(key[5]) != _to_float_text(price)
         ):
             continue
+        if (
+            not isinstance(sent_at, bool)
+            and isinstance(sent_at, (int, float))
+            and now - sent_at <= 10
+        ):
+            return True
         sent_datetime = _parse_report_datetime(key[3])
-        if sent_datetime is not None and abs(
+        if event_datetime is not None and sent_datetime is not None and abs(
             (event_datetime - sent_datetime).total_seconds()
         ) <= 10:
             return True
@@ -2279,6 +2331,14 @@ def process_trade_result(config_key, output_line, script_config=None):
     time_value = fields.get("Time")
     if not time_value:
         time_value = get_ist_time().isoformat(timespec="seconds")
+    matching_signal_was_emailed = _matching_trade_email_was_sent(
+        fields["Script"],
+        fields["Symbol"],
+        "SELL",
+        fields["Strike"],
+        fields["SellAt"],
+        time_value,
+    )
     synthetic = (
         "[TRADE SIGNAL] "
         f"Script={fields['Script']} Side=SELL Time={time_value} "
@@ -2290,7 +2350,12 @@ def process_trade_result(config_key, output_line, script_config=None):
         f"{f'HighestPrice={fields['HighestPrice']} ' if fields.get('HighestPrice') else ''}"
         f"Reason=Trade result OrderPlaced={fields.get('OrderPlaced', 'NO')}"
     )
-    process_trade_signal(config_key, synthetic, script_config)
+    process_trade_signal(
+        config_key,
+        synthetic,
+        script_config,
+        suppress_email=matching_signal_was_emailed,
+    )
 
 
 def process_order_confirmation(config_key, output_line, script_config=None):

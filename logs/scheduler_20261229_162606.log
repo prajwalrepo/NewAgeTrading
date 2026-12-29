@@ -1,0 +1,16 @@
+2026-12-29 16:26:06,332 - ERROR - [SCHEDULER] - [CRASH] OILMINI crashed (exit code: 0)
+2026-12-29 16:26:06,332 - ERROR - [SCHEDULER] - [BLOCKED] OILMINI blocked for current run window: Authentication failed / API permission issue
+2026-12-29 16:26:06,338 - INFO - [SCHEDULER] - [COMPLETE] NIFTYIntra completed normally
+2026-12-29 16:26:06,443 - INFO - [SCHEDULER] - [EMAIL] Sent: [DAILY SUMMARY] OILMINI 2026-12-15
+2026-12-29 16:26:06,445 - INFO - [SCHEDULER] - [EMAIL] Suppressed duplicate email: [DAILY SUMMARY] OILMINI 2026-12-15
+2026-12-29 16:26:06,479 - INFO - [SCHEDULER] - [EMAIL] Sent: [DAILY SUMMARY] TEST 2026-12-07
+2026-12-29 16:26:06,480 - INFO - [SCHEDULER] - [EMAIL] Suppressed duplicate email: [DAILY SUMMARY] TEST 2026-12-07
+2026-12-29 16:26:06,484 - INFO - [SCHEDULER] - [EMAIL] Sent: [PAPER TRADE] GOLD BUY
+2026-12-29 16:26:06,485 - INFO - [SCHEDULER] - [EMAIL] Sent: [PAPER TRADE] GOLD BUY
+2026-12-29 16:26:06,486 - INFO - [SCHEDULER] - [EMAIL] Suppressed duplicate email: [PAPER TRADE] GOLD BUY
+2026-12-29 16:26:06,487 - WARNING - [SCHEDULER] - [EMAIL] Skipping email; SMTP host, sender, or recipients are missing
+2026-12-29 16:26:06,518 - ERROR - [SCHEDULER] - [MONTHLY REPORT] Failed to email 2026_11 reports; workbooks retained: /tmp/tmph19tqvt4/NIFTY_2026_11.xlsx
+/tmp/tmph19tqvt4/SENSEX_2026_11.xlsx
+2026-12-29 16:26:06,519 - ERROR - [SCHEDULER] - [MONTHLY REPORT] Failed to email 2026_11 reports; workbooks retained: /tmp/tmph19tqvt4/NIFTY_2026_11.xlsx
+/tmp/tmph19tqvt4/SENSEX_2026_11.xlsx
+2026-12-29 16:26:06,617 - INFO - [SCHEDULER] - [SupperDayScan] Scan completed with no BUY signals; skipping email

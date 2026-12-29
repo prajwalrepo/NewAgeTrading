@@ -184,7 +184,7 @@
       "run_time_end": "23:35",
       "api_delay_seconds": 45,
       "send_signal_emails": true,
-      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 1-minute candles, enters on Supertrend flip-up and exits on flip-down, and sends milestone emails at each 100-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts after OILMINI to reduce Groww API contention. Paper-only."
+      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 2-minute candles, enters on Supertrend flip-up and exits on flip-down, and sends milestone emails at each 100-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts after OILMINI to reduce Groww API contention. Paper-only."
     },
 
     "NATGASMINI": {

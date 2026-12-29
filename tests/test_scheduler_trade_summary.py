@@ -46,11 +46,108 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                     self.assertFalse(
                         strategy._monitor_position(api, config, position, frame, False)
                     )
+                    target_frame = pd.DataFrame(
+                        {
+                            "close": [
+                                position["entry_price"] + config["max_profit_points"]
+                            ],
+                            "date": ["2026-12-28T09:58:00"],
+                        }
+                    )
+                    self.assertFalse(
+                        strategy._monitor_position(
+                            api, config, position, target_frame, False
+                        )
+                    )
                 place_sell.assert_not_called()
                 self.assertNotIn("exit_report", position)
 
                 strategy._close_position_at_run_end(api, config, position, False)
                 api.place_order.assert_not_called()
+
+    def test_superbuy_max_profit_target_exits_strategy_positions(self):
+        for strategy, target_points in (
+            (NIFTYSupperBuy, 100),
+            (SENSEXSupperBuy, 300),
+        ):
+            self.assertEqual(strategy.CONFIG["max_profit_points"], target_points)
+            expected_milestone = 10 if strategy is NIFTYSupperBuy else 15
+            self.assertEqual(
+                strategy.CONFIG["milestone_points_by_side"],
+                {"CE": expected_milestone, "PE": expected_milestone},
+            )
+            for live in (True, False):
+                with self.subTest(strategy=strategy.__name__, live=live):
+                    config = {**strategy.CONFIG, "enable_actual_trade": live}
+                    entry_price = 50.0
+                    position = {
+                        "order_symbol": f"{config['index_symbol']}26D0125150CE",
+                        "candle_symbol": f"{config['index_symbol']}-01Dec26-25150-CE",
+                        "side": "CE",
+                        "strike": 25150,
+                        "qty": 1,
+                        "entry_price": entry_price,
+                        "entry_signal_candle_time": "2026-12-28T09:56:00",
+                        "milestone_peak_price": entry_price,
+                        "next_milestone": strategy._milestone_step(config, "CE"),
+                        "next_drawdown_milestone": strategy._milestone_step(config, "CE"),
+                        "strategy_managed": True,
+                        "paper_only": False,
+                    }
+                    option_frame = pd.DataFrame(
+                        {
+                            "close": [entry_price, entry_price + target_points - 10],
+                            "high": [entry_price, entry_price + target_points],
+                            "date": [
+                                "2026-12-28T09:56:00",
+                                "2026-12-28T09:58:00",
+                            ],
+                        }
+                    )
+                    api = Mock()
+                    with (
+                        patch.object(strategy, "supertrend", return_value=(None, [1])),
+                        patch.object(strategy, "_log"),
+                        patch.object(
+                            strategy, "_check_next_candle_warning", return_value=None
+                        ),
+                        patch.object(
+                            strategy,
+                            "_place_live_sell",
+                            return_value=(entry_price + target_points, "target-order"),
+                        ) as place_sell,
+                        patch.object(strategy, "_save_live_state"),
+                        patch.object(strategy, "_emit_trade_signal") as emit_signal,
+                    ):
+                        entry_candle = pd.DataFrame(
+                            {
+                                "close": [entry_price],
+                                "high": [entry_price + target_points],
+                                "date": ["2026-12-28T09:56:00"],
+                            }
+                        )
+                        self.assertFalse(
+                            strategy._monitor_position(
+                                api, config, position, entry_candle, False
+                            )
+                        )
+                        self.assertTrue(
+                            strategy._monitor_position(
+                                api, config, position, option_frame, False
+                            )
+                        )
+
+                    if live:
+                        place_sell.assert_called_once()
+                    else:
+                        place_sell.assert_not_called()
+                    self.assertIn(
+                        f"MAX_PROFIT: +{target_points} option points",
+                        position["exit_report"]["reason"],
+                    )
+                    self.assertEqual(emit_signal.call_args.args[1], "SELL")
+                    self.assertEqual(emit_signal.call_args.args[5], live)
+                    self.assertIn("MAX_PROFIT", emit_signal.call_args.args[4])
 
     def test_superbuy_live_state_preserves_strategy_ownership(self):
         for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
@@ -1037,7 +1134,7 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
 
     def test_superbuy_price_move_subject_uses_compact_instrument_label(self):
         line = (
-            "[PRICE MILESTONE] Script=NIFTYSupperBuy Time=2026-12-23T14:19:04 "
+            "[PRICE MILESTONE] Script=NIFTYSupperBuy Basis=OPTION Time=2026-12-23T14:19:04 "
             "Symbol=NIFTY-29Dec26-26000-CE Side=CE Strike=26000 "
             "Entry=100.00 Price=110.00 Qty=65 OrderPlaced=YES "
             "Move=+10.00 Direction=UP"

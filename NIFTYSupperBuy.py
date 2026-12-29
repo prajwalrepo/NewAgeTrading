@@ -43,8 +43,9 @@ CONFIG = {
     "run_end_time": "15:15",
     # Maximum option-premium budget for each trade, subject to available margin.
     "allocation_per_trade": 35000,
-    "milestone_points": 15,
-    "milestone_points_by_side": {"CE": 15, "PE": 15},
+    "milestone_points": 10,
+    "milestone_points_by_side": {"CE": 10, "PE": 10},
+    "max_profit_points": 100,
     # 0 disables the corresponding daily cap. Loss is a positive amount (for example 5000).
     "max_profit_per_day": 6000,
     "max_loss_per_day": 5000,
@@ -846,7 +847,27 @@ def _monitor_position(api, config, position, option_frame, dry_run):
         f"Qty={quantity} BuyAt={entry_price:.2f} CurrentPrice={option_price:.2f} "
         f"UnrealizedPnL={unrealized_pnl:.2f} PnLPercent={pnl_percent:.2f}%",
     )
-    if direction[-1] == -1:
+    favorable_move = option_price - entry_price
+    max_profit_points = float(config.get("max_profit_points") or 0)
+    target_candles = option_frame
+    signal_candle_time = position.get("entry_signal_candle_time")
+    if signal_candle_time and "date" in option_frame:
+        target_candles = option_frame[
+            pd.to_datetime(option_frame["date"]) > pd.Timestamp(signal_candle_time)
+        ]
+    target_price = entry_price
+    if not target_candles.empty:
+        price_column = "high" if "high" in target_candles else "close"
+        target_price = float(target_candles[price_column].max())
+    profit_target_reached = (
+        max_profit_points > 0 and target_price - entry_price >= max_profit_points
+    )
+    if profit_target_reached or direction[-1] == -1:
+        exit_reason = (
+            f"MAX_PROFIT: +{max_profit_points:g} option points"
+            if profit_target_reached
+            else "Supertrend flipped down"
+        )
         if config["enable_actual_trade"] and not dry_run and not position.get("paper_only", False):
             if not position.get("strategy_managed", False):
                 _log(
@@ -861,7 +882,7 @@ def _monitor_position(api, config, position, option_frame, dry_run):
                 return False
             position["exit_report"] = {
                 "price": exit_price,
-                "reason": f"Supertrend flipped down; position closed; OrderID={order_id}",
+                "reason": f"{exit_reason}; position closed; OrderID={order_id}",
                 "placed": True,
                 "time": _now_ist(config).strftime("%Y-%m-%dT%H:%M:%S"),
             }
@@ -883,7 +904,7 @@ def _monitor_position(api, config, position, option_frame, dry_run):
             return True
         position["exit_report"] = {
             "price": option_price,
-            "reason": "Supertrend flipped down; paper position closed",
+            "reason": f"{exit_reason}; paper position closed",
             "placed": False,
             "time": _now_ist(config).strftime("%Y-%m-%dT%H:%M:%S"),
         }
@@ -901,7 +922,6 @@ def _monitor_position(api, config, position, option_frame, dry_run):
             signal_time=position["exit_report"]["time"],
         )
         return True
-    favorable_move = option_price - float(position["entry_price"])
     step = _milestone_step(config, position["side"])
     threshold = int(position.get("next_milestone", step))
     while favorable_move >= threshold:
@@ -1403,6 +1423,7 @@ def _apply_scheduler_overrides(config):
         "run_end_time",
         "milestone_points",
         "milestone_points_by_side",
+        "max_profit_points",
         "max_profit_per_day",
         "max_loss_per_day",
         "enable_actual_trade",
@@ -1420,6 +1441,14 @@ def _apply_scheduler_overrides(config):
     for key in ("max_profit_per_day", "max_loss_per_day"):
         if not isinstance(config[key], (int, float)) or isinstance(config[key], bool) or config[key] < 0:
             raise ValueError(f"{key} must be a non-negative number in scripts.{config['script_name']}")
+    if (
+        not isinstance(config["max_profit_points"], int)
+        or isinstance(config["max_profit_points"], bool)
+        or config["max_profit_points"] < 0
+    ):
+        raise ValueError(
+            f"max_profit_points must be a non-negative integer in scripts.{config['script_name']}"
+        )
     if not isinstance(config["enable_actual_trade"], bool):
         raise ValueError(f"enable_actual_trade must be true or false in scripts.{config['script_name']}")
     if (

@@ -783,7 +783,7 @@ TRADE_SIGNAL_FIELD_PATTERN = re.compile(
     r"(?:^|\s)(" + "|".join(TRADE_SIGNAL_FIELDS) + r")="
 )
 PRICE_MILESTONE_FIELDS = (
-    "Script", "Time", "Symbol", "Side", "Strike", "Qty", "OrderPlaced",
+    "Script", "Basis", "Time", "Symbol", "Side", "Strike", "Qty", "OrderPlaced",
     "Entry", "Price", "Move", "Direction", "Peak",
 )
 PRICE_MILESTONE_FIELD_PATTERN = re.compile(

@@ -4,13 +4,13 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from openpyxl import Workbook
 import pandas as pd
 
+import GOLDMINI
 import OILMINI
 import NIFTYSupperBuy
 import SENSEXSupperBuy
@@ -18,6 +18,35 @@ import scheduler
 
 
 class SchedulerTradeSummaryTests(unittest.TestCase):
+    def test_gold_fetches_one_minute_candles(self):
+        api = Mock()
+        api.EXCHANGE_MCX = "MCX"
+        candle_frame = pd.DataFrame(
+            {
+                "date": pd.date_range(end=datetime.now(), periods=12, freq="min"),
+                "close": [100.0] * 12,
+            }
+        )
+        with (
+            patch.dict(GOLDMINI.CONFIG, {"candle_interval": "1M"}),
+            patch.object(GOLDMINI, "growwapi", api),
+            patch.object(GOLDMINI, "_resolve_segment_constant", return_value="COM"),
+            patch.object(GOLDMINI, "_get_cached_candles", return_value=(None, None)),
+            patch.object(GOLDMINI, "_extract_candle_rows", return_value=[[]]),
+            patch.object(GOLDMINI, "_build_dataframe", return_value=candle_frame),
+            patch.object(GOLDMINI, "_set_cached_candles"),
+        ):
+            candles, error = GOLDMINI.fetch_recent_candles(
+                "GOLDM-29Dec26-124000-CE", "SEGMENT_COMMODITY"
+            )
+
+        self.assertIsNone(error)
+        self.assertEqual(len(candles), 12)
+        self.assertEqual(
+            api.get_historical_candles.call_args.kwargs["candle_interval"],
+            "1minute",
+        )
+
     def test_superbuy_manual_positions_are_not_auto_sold(self):
         for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
             with self.subTest(strategy=strategy.__name__):
@@ -726,15 +755,15 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
         crash_email = send_email.call_args
         self.assertTrue(crash_email.args[0].startswith("[SCRIPT CRASH]"))
 
-    def test_scan_email_is_skipped_when_no_buy_signals_exist(self):
+    def test_non_yahoo_scan_email_is_skipped_when_no_buy_signals_exist(self):
         output = (
-            "[SCAN RESULTS] Script=yfday Period=daily ScanDate=2026-12-18 "
+            "[SCAN RESULTS] Script=SupperDayScan Period=daily ScanDate=2026-12-18 "
             'Results=[{"symbol":"ABC","side":"SELL","date":"2026-12-17","price":90,"supertrend":95}]'
         )
 
         with patch.object(scheduler, "send_email_notification") as send_email:
             scheduler.process_scan_results(
-                "yfday",
+                "SupperDayScan",
                 output,
                 script_config={"send_signal_emails": True},
             )
@@ -833,15 +862,8 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 finally:
                     workbook.close()
 
-    def test_yahoo_scans_save_all_signal_rows_to_mongodb_instead_of_email(self):
+    def test_yahoo_scanners_email_sell_only_daily_and_weekly_results(self):
         signals = [
-            {
-                "symbol": "ABC",
-                "side": "BUY",
-                "date": "2026-11-18",
-                "price": 100.5,
-                "supertrend": 98.0,
-            },
             {
                 "symbol": "XYZ",
                 "side": "SELL",
@@ -851,74 +873,55 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             },
         ]
 
-        with (
-            patch.object(scheduler, "store_yahoo_scan_results") as save_scan,
-            patch.object(scheduler, "send_email_notification") as send_email,
-        ):
-            for script_name, period in (("yfday", "daily"), ("yfweek", "weekly")):
-                output = (
-                    f"[SCAN RESULTS] Script={script_name} Period={period} "
-                    f"ScanDate=2026-11-19 "
-                    f"Results={json.dumps(signals, separators=(',', ':'))}"
+        with TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(scheduler, "RUN_LOG_DIR", Path(temp_dir)),
+                patch.dict(
+                    scheduler.CONFIG["email_notifications"],
+                    {"scan_report_recipients": ["gencinvestor@example.com"]},
+                ),
+                patch.object(scheduler, "send_email_notification") as send_email,
+            ):
+                for script_name, period in (("yfday", "daily"), ("yfweek", "weekly")):
+                    output = (
+                        f"[SCAN RESULTS] Script={script_name} Period={period} "
+                        f"ScanDate=2026-11-19 "
+                        f"Results={json.dumps(signals, separators=(',', ':'))}"
+                    )
+                    scheduler.process_scan_results(
+                        script_name, output, script_config={"send_signal_emails": True}
+                    )
+
+            self.assertEqual(send_email.call_count, 2)
+            for call in send_email.call_args_list:
+                self.assertIn("Signals (1)", call.args[1])
+                self.assertIn("SELL | XYZ", call.args[1])
+                self.assertIn("XYZ", call.kwargs["html_body"])
+                self.assertEqual(
+                    call.kwargs["recipients"], ["gencinvestor@example.com"]
                 )
-                scheduler.process_scan_results(
-                    script_name, output, script_config={"send_signal_emails": False}
+                workbook = scheduler.load_workbook(
+                    call.kwargs["attachment_path"], read_only=True, data_only=True
                 )
-
-        self.assertEqual(
-            save_scan.call_args_list,
-            [
-                unittest.mock.call("yfday", "daily", "2026-11-19", signals),
-                unittest.mock.call("yfweek", "weekly", "2026-11-19", signals),
-            ],
-        )
-        send_email.assert_not_called()
-
-    def test_mongodb_scan_store_upserts_empty_scan_snapshots(self):
-        client = MagicMock()
-        collection = client["market_scans"]["scanner_results"]
-        mongo_client = Mock(return_value=client)
-        pymongo = SimpleNamespace(MongoClient=mongo_client)
-
-        with (
-            patch.dict("sys.modules", {"pymongo": pymongo}),
-            patch.dict(
-                "os.environ",
-                {
-                    "MONGODB_URI": "mongodb://example.invalid",
-                    "MONGODB_DATABASE": "market_scans",
-                    "MONGODB_COLLECTION": "scanner_results",
-                },
-            ),
-        ):
-            scheduler.store_yahoo_scan_results("yfday", "daily", "2026-11-19", [])
-
-        mongo_client.assert_called_once_with(
-            "mongodb://example.invalid", serverSelectionTimeoutMS=5000
-        )
-        client.admin.command.assert_called_once_with("ping")
-        document = collection.replace_one.call_args.args[1]
-        self.assertEqual(document["_id"], "yfday:daily:2026-11-19")
-        self.assertEqual(document["scanner"], "yfday")
-        self.assertEqual(document["period"], "daily")
-        self.assertEqual(document["scan_date"], "2026-11-19")
-        self.assertEqual(document["signals"], [])
-        self.assertEqual(document["signal_count"], 0)
-        collection.replace_one.assert_called_once_with(
-            {"_id": "yfday:daily:2026-11-19"},
-            document,
-            upsert=True,
-        )
-        client.close.assert_called_once_with()
+                try:
+                    sheet = workbook["Scan Results"]
+                    self.assertEqual(
+                        tuple(cell.value for cell in sheet[2][:4]),
+                        ("XYZ", 90.0, 95.0, "SELL"),
+                    )
+                finally:
+                    workbook.close()
 
     def test_yahoo_scanner_schedules(self):
         config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
 
         self.assertEqual(config_data["scripts"]["yfday"]["run_time_start"], "20:00")
         self.assertEqual(config_data["scripts"]["yfday"]["run_time_end"], "21:00")
+        self.assertTrue(config_data["scripts"]["yfday"]["send_signal_emails"])
         self.assertEqual(config_data["scripts"]["yfweek"]["run_days"], ["FRIDAY"])
         self.assertEqual(config_data["scripts"]["yfweek"]["run_time_start"], "20:00")
         self.assertEqual(config_data["scripts"]["yfweek"]["run_time_end"], "20:30")
+        self.assertTrue(config_data["scripts"]["yfweek"]["send_signal_emails"])
 
     def test_sell_highest_price_is_parsed(self):
         signal = (
@@ -1131,6 +1134,94 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
             html_body,
         )
         self.assertIn("<tr><td>Script name</td><td>SENSEXSupperBuy</td></tr>", html_body)
+
+    def test_gold_trade_emails_use_shared_instrument_format(self):
+        buy = scheduler.parse_trade_signal(
+            "[TRADE SIGNAL] Script=GOLDMINI Side=BUY "
+            "Time=2026-12-29T20:08:02 Symbol=GOLDM-29Dec26-124000-PE "
+            "Strike=124000 Price=254.50 Qty=10 Reason=Supertrend flip entry "
+            "OrderPlaced=NO"
+        )
+        sell = scheduler.parse_trade_signal(
+            "[TRADE SIGNAL] Script=GOLDMINI Side=SELL "
+            "Time=2026-12-29T20:12:03 Symbol=GOLDM-29Dec26-124000-PE "
+            "Strike=124000 Price=319.50 BuyAt=254.50 SellAt=319.50 "
+            "Qty=10 PnL=650 HighestPrice=319.50 Reason=Supertrend exit "
+            "OrderPlaced=NO"
+        )
+
+        with patch.object(scheduler, "send_email_notification") as send_email:
+            scheduler.email_trade_signal("GOLDMINI", buy)
+            scheduler.email_trade_signal("GOLDMINI", sell)
+
+        self.assertEqual(
+            [call.args[0] for call in send_email.call_args_list],
+            ["GOLD 124000 PE BUY", "GOLD 124000 PE SELL"],
+        )
+        for call, action in zip(send_email.call_args_list, ("BUY", "SELL")):
+            self.assertIn(f"Signal: {action}", call.args[1])
+            self.assertIn(
+                '<h1 style="font-size: 24px; font-weight: 700;">'
+                f"GOLD 124000 PE {action}</h1>",
+                call.kwargs["html_body"],
+            )
+
+    def test_gold_buy_signal_and_order_confirmation_send_one_email(self):
+        trade_signal = (
+            "[TRADE SIGNAL] Script=GOLDMINI Side=BUY "
+            "Time=2026-12-29T20:08:02 Symbol=GOLDM-29Dec26-124000-PE "
+            "Strike=124000 Price=254.50 Qty=10 Reason=Supertrend flip entry "
+            "OrderPlaced=NO"
+        )
+        confirmation = (
+            "[2026-12-29 20:08:03] [PAPER BUY TRACKED] "
+            "GOLDM-29Dec26-124000-PE Qty=10 Price=254.50"
+        )
+        with (
+            patch.dict(scheduler.TRADE_EVENT_EMAIL_GUARD, {}, clear=True),
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {"send_on_signals": True},
+            ),
+            patch.object(
+                scheduler, "append_trade_to_report", return_value=(Path("trades.xlsx"), True)
+            ),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.process_trade_signal(
+                "GOLDMINI", trade_signal, script_config={"send_signal_emails": True}
+            )
+            scheduler.process_order_confirmation(
+                "GOLDMINI", confirmation, script_config={"send_signal_emails": True}
+            )
+
+        send_email.assert_called_once()
+
+    def test_gold_milestone_uses_shared_instrument_heading(self):
+        line = (
+            "[PRICE MILESTONE] Script=GOLDMINI Time=2026-12-29T20:10:04 "
+            "Symbol=GOLDM-29Dec26-124000-PE Side=PE Strike=124000 "
+            "Entry=254.50 Price=319.50 Qty=10 OrderPlaced=NO "
+            "Move=+65.00 Direction=UP"
+        )
+        with (
+            patch.dict(
+                scheduler.CONFIG["email_notifications"], {"send_on_signals": True}
+            ),
+            patch.dict(scheduler.PRICE_MILESTONE_EMAIL_GUARD, {}, clear=True),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            scheduler.process_price_milestone(
+                "GOLDMINI", line, script_config={"send_signal_emails": True}
+            )
+
+        self.assertEqual(send_email.call_args.args[0], "GOLD PE 124000 Moved (+65)")
+        self.assertIn("Price move: +65.00 points", send_email.call_args.args[1])
+        self.assertIn(
+            '<h1 style="font-size: 24px; font-weight: 700;">'
+            "GOLD PE 124000 Moved (+65)</h1>",
+            send_email.call_args.kwargs["html_body"],
+        )
 
     def test_superbuy_price_move_subject_uses_compact_instrument_label(self):
         line = (

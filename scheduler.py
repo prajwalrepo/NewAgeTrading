@@ -166,7 +166,7 @@ SCRIPTS_SCHEDULE = {
         "run_time_end": "21:00",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
-        "send_signal_emails": False,
+        "send_signal_emails": True,
         "send_daily_summary_on_stop": False,
     },
 
@@ -179,7 +179,7 @@ SCRIPTS_SCHEDULE = {
         "run_time_end": "20:30",
         "run_once_per_window": True,
         "api_delay_seconds": 0,
-        "send_signal_emails": False,
+        "send_signal_emails": True,
         "send_daily_summary_on_stop": False,
     },
 }
@@ -969,6 +969,10 @@ def _superbuy_instrument(script_name):
     return None
 
 
+def _email_instrument(script_name):
+    return _superbuy_instrument(script_name) or _commodity_instrument(script_name)
+
+
 def _commodity_instrument(script_name):
     normalized = re.sub(r"[^A-Z]", "", str(script_name or "").upper())
     return {
@@ -978,8 +982,8 @@ def _commodity_instrument(script_name):
     }.get(normalized)
 
 
-def _add_superbuy_email_heading(script_name, title, html_body):
-    if _superbuy_instrument(script_name) is None:
+def _add_instrument_email_heading(script_name, title, html_body):
+    if _email_instrument(script_name) is None:
         return html_body
     heading = html_escape(title)
     return (
@@ -1012,7 +1016,7 @@ def _to_int_text(value):
 
 
 def _build_trade_email_subject(trade):
-    instrument = _superbuy_instrument(trade.get("Script"))
+    instrument = _email_instrument(trade.get("Script"))
     if instrument:
         side = _extract_option_side(trade.get("Symbol"))
         action = trade.get("Side", "NA").upper()
@@ -1097,9 +1101,7 @@ def _build_trade_email_content(trade):
 
 
 def _build_price_milestone_subject(milestone):
-    instrument = _superbuy_instrument(milestone.get("Script")) or _commodity_instrument(
-        milestone.get("Script")
-    )
+    instrument = _email_instrument(milestone.get("Script"))
     if instrument:
         try:
             move_text = f"{float(milestone.get('Move')):+g}"
@@ -2140,7 +2142,7 @@ def email_trade_signal(config_key, trade, report_path=None):
     _ = config_key
     subject = _build_trade_email_subject(trade)
     body, html_body = _build_trade_email_content(trade)
-    html_body = _add_superbuy_email_heading(trade.get("Script"), subject, html_body)
+    html_body = _add_instrument_email_heading(trade.get("Script"), subject, html_body)
     recipients = CONFIG.get("email_notifications", {}).get("signal_recipients")
     send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
 
@@ -2184,6 +2186,27 @@ def process_trade_signal(config_key, output_line, script_config=None):
         email_trade_signal(config_key, trade, report_path)
 
 
+def _matching_trade_email_was_sent(script_name, symbol, side, strike, price, event_time):
+    event_datetime = _parse_report_datetime(event_time)
+    if event_datetime is None:
+        return False
+    for key in TRADE_EVENT_EMAIL_GUARD:
+        if (
+            key[0] != str(script_name or "").upper()
+            or key[1] != symbol
+            or key[2] != side
+            or key[4] != strike
+            or _to_float_text(key[5]) != _to_float_text(price)
+        ):
+            continue
+        sent_datetime = _parse_report_datetime(key[3])
+        if sent_datetime is not None and abs(
+            (event_datetime - sent_datetime).total_seconds()
+        ) <= 10:
+            return True
+    return False
+
+
 def process_price_milestone(config_key, output_line, script_config=None):
     """Email one price milestone while suppressing duplicates for the same symbol+timestamp."""
     milestone = parse_price_milestone(output_line)
@@ -2211,7 +2234,7 @@ def process_price_milestone(config_key, output_line, script_config=None):
 
     subject = _build_price_milestone_subject(milestone)
     body, html_body = _build_price_milestone_content(milestone)
-    html_body = _add_superbuy_email_heading(milestone.get("Script"), subject, html_body)
+    html_body = _add_instrument_email_heading(milestone.get("Script"), subject, html_body)
     recipients = CONFIG.get("email_notifications", {}).get("signal_recipients")
     send_email_notification(subject, body, html_body=html_body, recipients=recipients, high_priority=True)
 
@@ -2286,10 +2309,15 @@ def process_order_confirmation(config_key, output_line, script_config=None):
         else get_ist_time().isoformat(timespec="seconds")
     )
     strike_match = re.search(r"-(\d+)-(?:CE|PE)$", symbol)
+    strike = strike_match.group(1) if strike_match else "NA"
+    if _matching_trade_email_was_sent(
+        config_key, symbol, "BUY", strike, price, time_value
+    ):
+        return
     synthetic = (
         "[TRADE SIGNAL] "
         f"Script={config_key} Side=BUY Time={time_value} "
-        f"Symbol={symbol} Strike={strike_match.group(1) if strike_match else 'NA'} "
+        f"Symbol={symbol} Strike={strike} "
         f"Price={price} Qty={qty} Reason=PAPER BUY CONFIRMED OrderPlaced=NO"
     )
     process_trade_signal(config_key, synthetic, script_config)
@@ -2327,54 +2355,8 @@ def _is_scan_script(config_key, script_name=""):
     return "SCAN" in text or "YFDAY" in text or "YFWEEK" in text
 
 
-def store_yahoo_scan_results(scan_script, period, scan_date, results):
-    """Upsert one Yahoo scanner snapshot per script, period, and scan date."""
-    uri = os.getenv("MONGODB_URI", "").strip()
-    if not uri:
-        raise RuntimeError(
-            f"[{scan_script}] MongoDB is not configured; set MONGODB_URI in .env"
-        )
-
-    try:
-        from pymongo import MongoClient
-
-        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-        try:
-            client.admin.command("ping")
-            database_name = os.getenv("MONGODB_DATABASE", "market_scans").strip()
-            collection_name = os.getenv(
-                "MONGODB_COLLECTION", "scanner_results"
-            ).strip()
-            if not database_name or not collection_name:
-                raise ValueError("MongoDB database and collection names must not be empty")
-
-            document_id = f"{scan_script.lower()}:{period}:{scan_date}"
-            document = {
-                "_id": document_id,
-                "scanner": scan_script.lower(),
-                "period": period,
-                "scan_date": scan_date,
-                "signals": results,
-                "signal_count": len(results),
-                "updated_at": datetime.now(timezone.utc),
-            }
-            client[database_name][collection_name].replace_one(
-                {"_id": document_id}, document, upsert=True
-            )
-        finally:
-            client.close()
-    except Exception as exc:
-        raise RuntimeError(
-            f"[{scan_script}] MongoDB scan write failed ({type(exc).__name__})"
-        ) from None
-
-    logger.info(
-        f"[{scan_script}] Saved {len(results)} scan result(s) for {scan_date} to MongoDB"
-    )
-
-
 def process_scan_results(script_name, output, script_config=None):
-    """Persist Yahoo scan snapshots and email reports for other scanners."""
+    """Email scan reports, including every Yahoo Finance BUY/SELL signal."""
     if "[SCAN RESULTS]" not in output:
         return
 
@@ -2398,15 +2380,17 @@ def process_scan_results(script_name, output, script_config=None):
     period = period_match.group(1).lower()
     scan_date = date_match.group(1)
 
-    if scan_script.lower() in {"yfday", "yfweek"}:
-        store_yahoo_scan_results(scan_script, period, scan_date, results)
-        return
-
     if script_config is not None and not script_config.get("send_signal_emails", True):
         return
 
+    is_yahoo_scan = scan_script.lower() in {"yfday", "yfweek"}
     buys = [row for row in results if isinstance(row, dict) and str(row.get("side", "")).upper() == "BUY"]
-    if not buys:
+    report_rows = (
+        [row for row in results if isinstance(row, dict)]
+        if is_yahoo_scan
+        else buys
+    )
+    if not report_rows and not is_yahoo_scan:
         logger.info(f"[{script_name}] Scan completed with no BUY signals; skipping email")
         return
 
@@ -2417,7 +2401,7 @@ def process_scan_results(script_name, output, script_config=None):
     for cell in sheet[1]:
         cell.font = Font(bold=True)
 
-    for row in buys:
+    for row in report_rows:
         if isinstance(row, dict):
             try:
                 generated_date = datetime.strptime(str(row.get("date", "") or ""), "%Y-%m-%d")
@@ -2446,12 +2430,9 @@ def process_scan_results(script_name, output, script_config=None):
     workbook.save(attachment_path)
 
     subject = f"[{period.upper()} SCAN REPORT] {scan_script} {scan_date}"
-    body_lines = [
-        subject,
-        "",
-        f"BUY signals ({len(buys)})",
-    ]
-    for row in buys:
+    report_title = "Signals" if is_yahoo_scan else "BUY signals"
+    body_lines = [subject, "", f"{report_title} ({len(report_rows)})"]
+    for row in report_rows:
         body_lines.append(
             f"{str(row.get('side', '')).upper()} | {row.get('symbol', '')} | Date={row.get('date', '')} | "
             f"Price={row.get('price', '')} | Supertrend={row.get('supertrend', '')} | "
@@ -2467,11 +2448,11 @@ def process_scan_results(script_name, output, script_config=None):
         f"<td>{row.get('supertrend', '')}</td>"
         f"<td>{row.get('rsi', '')}</td>"  # Add RSI value
         "</tr>"
-        for row in buys
+        for row in report_rows
     )
     html_body = (
         f"<h2>{subject}</h2>"
-        f"<p>BUY signals: {len(buys)} | Total: {len(buys)}</p>"
+        f"<p>{report_title}: {len(report_rows)}</p>"
         "<table border='1' cellpadding='5' cellspacing='0'>"
         "<tr><th>Symbol</th><th>Side</th><th>Date</th><th>Price</th><th>Supertrend</th><th>RSI</th></tr>"
         f"{html_rows}</table>"

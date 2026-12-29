@@ -61,7 +61,7 @@ CONFIG = {
     "strike_start": 50000,
     "strike_end": 250000,
 
-    "candle_interval": "2M",
+    "candle_interval": "1M",
     "atr_period": 10,
     "factor": 3.0,
 

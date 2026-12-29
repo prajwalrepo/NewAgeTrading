@@ -184,7 +184,7 @@
       "run_time_end": "23:35",
       "api_delay_seconds": 45,
       "send_signal_emails": true,
-      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 2-minute candles, enters on Supertrend flip-up and exits on flip-down, and sends milestone emails at each 100-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts after OILMINI to reduce Groww API contention. Paper-only."
+      "notes": "Runs Monday through Friday from 15:30 to 23:30 IST throughout the month; scheduler allows until 23:35 for square-off/report completion. Uses 1-minute candles, enters on Supertrend flip-up and exits on flip-down, and sends milestone emails at each 100-point move from entry or down from the running peak. The daily email includes an inline trade table with realized P&L and attaches the Excel report. Starts after OILMINI to reduce Groww API contention. Paper-only."
     },
 
     "NATGASMINI": {
@@ -233,9 +233,9 @@
       "run_time_end": "21:00",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
-      "send_signal_emails": false,
+      "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs on weekdays from 20:00 to 21:00 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
+      "notes": "Runs on weekdays from 20:00 to 21:00 IST, at most once per window. Emails a daily BUY/SELL scan report and Excel attachment to scan_report_recipients."
     },
     "yfweek": {
       "script_name": "yfweek.py",
@@ -246,9 +246,9 @@
       "run_time_end": "20:30",
       "run_once_per_window": true,
       "api_delay_seconds": 0,
-      "send_signal_emails": false,
+      "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs every Friday from 20:00 to 20:30 IST, at most once per window. Saves the scan date and all signal rows to MongoDB; does not email scan reports."
+      "notes": "Runs every Friday from 20:00 to 20:30 IST, at most once per window. Emails a weekly BUY/SELL scan report and Excel attachment to scan_report_recipients."
     }
   },
 

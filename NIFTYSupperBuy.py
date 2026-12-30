@@ -1103,6 +1103,18 @@ def _record_manual_exit(api, config, position, quantity=None):
     return True
 
 
+def _emit_manual_entry_signal(config, position):
+    _emit_trade_signal(
+        config,
+        "BUY",
+        position,
+        position["entry_price"],
+        "Manual position detected from Groww positions",
+        True,
+        position["qty"],
+    )
+
+
 def run_strategy(config, dry_run=False):
     api_key = os.getenv("GROWW_API_KEY", "").strip()
     api_secret = os.getenv("GROWW_API_SECRET", "").strip()
@@ -1169,6 +1181,7 @@ def run_strategy(config, dry_run=False):
                 if len(live_positions) > 1:
                     _log(config, f"[POSITION WARNING] Found {len(live_positions)} open {config['index_symbol']} positions; new entries blocked")
                 tracked_position = active_position or pending_state
+                is_untracked_position = tracked_position is None
                 matching = next(
                     (
                         item for item in live_positions
@@ -1185,6 +1198,8 @@ def run_strategy(config, dry_run=False):
                         pending_state = None
                         _save_live_state(config, active_position)
                         _log(config, f"[OPEN POSITION DETECTED] {matching['order_symbol']} Qty={matching['qty']}")
+                        if is_untracked_position:
+                            _emit_manual_entry_signal(config, active_position)
                     else:
                         old_quantity = int(active_position["qty"])
                         new_quantity = int(matching["qty"])

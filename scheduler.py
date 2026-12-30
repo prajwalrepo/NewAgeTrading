@@ -160,7 +160,7 @@ SCRIPTS_SCHEDULE = {
     "yfday": {
         "script_name": "yfday.py",
         "description": "Daily Yahoo Finance Supertrend scanner",
-        "enabled": True,
+        "enabled": False,
         "run_days": [DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY],
         "run_time_start": "20:00",
         "run_time_end": "21:00",
@@ -173,7 +173,7 @@ SCRIPTS_SCHEDULE = {
     "yfweek": {
         "script_name": "yfweek.py",
         "description": "Weekly Yahoo Finance Supertrend scanner",
-        "enabled": True,
+        "enabled": False,
         "run_days": [DayOfWeek.FRIDAY],
         "run_time_start": "20:00",
         "run_time_end": "20:30",

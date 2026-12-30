@@ -133,6 +133,61 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                 strategy._close_position_at_run_end(api, config, position, False)
                 api.place_order.assert_not_called()
 
+    def test_detected_manual_position_is_emailed_and_in_daily_summary(self):
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                config = strategy.CONFIG
+                symbol = f"{config['index_symbol']}{config['order_expiry'][0]}25150PE"
+                position = strategy._make_live_position(
+                    config,
+                    {"order_symbol": symbol, "qty": 130, "entry_price": 51.22},
+                )
+                detected_at = datetime(2026, 12, 28, 10, 0)
+
+                with (
+                    TemporaryDirectory() as temp_dir,
+                    patch.object(strategy, "_now_ist", return_value=detected_at),
+                    patch.object(strategy, "_log") as log,
+                    patch.object(scheduler, "RUN_LOG_DIR", Path(temp_dir)),
+                    patch.object(scheduler, "MONTHLY_REPORT_DIR", Path(temp_dir) / "monthly"),
+                    patch.dict(scheduler.TRADE_EVENT_EMAIL_GUARD, {}, clear=True),
+                    patch.dict(
+                        scheduler.CONFIG["email_notifications"],
+                        {
+                            "enabled": True,
+                            "send_on_signals": True,
+                            "send_daily_summary_on_stop": True,
+                            "daily_summary_recipients": ["daily@example.com"],
+                        },
+                    ),
+                    patch.object(scheduler, "send_email_notification") as send_email,
+                ):
+                    strategy._emit_manual_entry_signal(config, position)
+                    signal = log.call_args.args[1]
+                    scheduler.process_trade_signal(
+                        config["script_name"].removesuffix(".py"),
+                        signal,
+                        {"send_signal_emails": True},
+                    )
+                    scheduler.email_daily_trade_summary(
+                        {
+                            "config_key": config["script_name"].removesuffix(".py"),
+                            "started_at": detected_at,
+                        },
+                        "Trading window ended",
+                    )
+
+                self.assertIn("[TRADE SIGNAL]", signal)
+                self.assertIn("Side=BUY", signal)
+                self.assertIn("Price=51.22", signal)
+                self.assertIn("Qty=130", signal)
+                self.assertEqual(send_email.call_count, 2)
+                self.assertIn("BUY", send_email.call_args.args[1])
+                self.assertIn("51.22", send_email.call_args.args[1])
+                self.assertEqual(
+                    send_email.call_args.kwargs["recipients"], ["daily@example.com"]
+                )
+
     def test_superbuy_max_profit_target_exits_strategy_positions(self):
         for strategy, target_points in (
             (NIFTYSupperBuy, 100),
@@ -1058,9 +1113,11 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
     def test_yahoo_scanner_schedules(self):
         config_data = json.loads(scheduler.CONFIG_FILE.read_text(encoding="utf-8"))
 
+        self.assertFalse(config_data["scripts"]["yfday"]["enabled"])
         self.assertEqual(config_data["scripts"]["yfday"]["run_time_start"], "20:00")
         self.assertEqual(config_data["scripts"]["yfday"]["run_time_end"], "21:00")
         self.assertTrue(config_data["scripts"]["yfday"]["send_signal_emails"])
+        self.assertFalse(config_data["scripts"]["yfweek"]["enabled"])
         self.assertEqual(config_data["scripts"]["yfweek"]["run_days"], ["FRIDAY"])
         self.assertEqual(config_data["scripts"]["yfweek"]["run_time_start"], "20:00")
         self.assertEqual(config_data["scripts"]["yfweek"]["run_time_end"], "20:30")

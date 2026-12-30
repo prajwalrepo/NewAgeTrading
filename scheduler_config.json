@@ -117,7 +117,7 @@
       "strike_step": 50,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Monday, Tuesday, and Friday with an entry window from 09:30 to 15:10 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 2-minute option candles aligned from market open at 09:15 (odd-minute candle timestamps); milestone emails trigger every 10 option points up from entry and down from the running peak. Strategy-managed positions exit when the option premium gains 100 points from the buy fill. A 6,000 realized profit cap and 5,000 realized loss cap block new entries only after the open position exits; neither cap triggers or changes position exits. Set either cap to 0 to disable it. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Monday, Tuesday, and Friday with an entry window from 09:30 to 15:10 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 2-minute option candles aligned from market open at 09:15 (odd-minute candle timestamps); milestone emails trigger every 10 option points up from entry and down from the running peak. Newly detected manual live positions are recorded as BUY entries and included in signal and daily summary emails. Strategy-managed positions exit when the option premium gains 100 points from the buy fill. A 6,000 realized profit cap and 5,000 realized loss cap block new entries only after the open position exits; neither cap triggers or changes position exits. Set either cap to 0 to disable it. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "SENSEXSupperBuy": {
@@ -146,7 +146,7 @@
       "strike_step": 100,
       "api_rate_limit_retry_delay": 5,
       "api_rate_limit_max_retries": 3,
-      "notes": "Runs Wednesday and Thursday with live order entry from 09:30 to 15:15 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 2-minute option candles aligned from market open at 09:15 (odd-minute candle timestamps); milestone emails trigger every 15 option points up from entry and down from the running peak. Strategy-managed positions exit when the option premium gains 300 points from the buy fill. A 6,000 realized profit cap and 5,000 realized loss cap block new entries only after the open position exits; neither cap triggers or changes position exits. Set either cap to 0 to disable it. The daily email includes an inline trade table and completed-trade P&L."
+      "notes": "Runs Wednesday and Thursday with live order entry from 09:30 to 15:15 IST and squares off open positions at 15:15; the scheduler allows until 15:16 for close-out to complete. BUY confirmation uses two closed 2-minute option candles aligned from market open at 09:15 (odd-minute candle timestamps); milestone emails trigger every 15 option points up from entry and down from the running peak. Newly detected manual live positions are recorded as BUY entries and included in signal and daily summary emails. Strategy-managed positions exit when the option premium gains 300 points from the buy fill. A 6,000 realized profit cap and 5,000 realized loss cap block new entries only after the open position exits; neither cap triggers or changes position exits. Set either cap to 0 to disable it. The daily email includes an inline trade table and completed-trade P&L."
     },
 
     "320trade": {
@@ -227,7 +227,7 @@
     "yfday": {
       "script_name": "yfday.py",
       "description": "Yahoo Finance daily-candle Supertrend scanner",
-      "enabled": true,
+      "enabled": false,
       "run_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
       "run_time_start": "20:00",
       "run_time_end": "21:00",
@@ -235,12 +235,12 @@
       "api_delay_seconds": 0,
       "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs on weekdays from 20:00 to 21:00 IST, at most once per window. Emails a daily BUY/SELL scan report and Excel attachment to scan_report_recipients."
+      "notes": "Disabled until explicitly re-enabled. When enabled, runs on weekdays from 20:00 to 21:00 IST and emails a daily BUY/SELL scan report."
     },
     "yfweek": {
       "script_name": "yfweek.py",
       "description": "Yahoo Finance weekly-candle Supertrend scanner",
-      "enabled": true,
+      "enabled": false,
       "run_days": ["FRIDAY"],
       "run_time_start": "20:00",
       "run_time_end": "20:30",
@@ -248,7 +248,7 @@
       "api_delay_seconds": 0,
       "send_signal_emails": true,
       "send_daily_summary_on_stop": false,
-      "notes": "Runs every Friday from 20:00 to 20:30 IST, at most once per window. Emails a weekly BUY/SELL scan report and Excel attachment to scan_report_recipients."
+      "notes": "Disabled until explicitly re-enabled. When enabled, runs every Friday from 20:00 to 20:30 IST and emails a weekly BUY/SELL scan report."
     }
   },
 

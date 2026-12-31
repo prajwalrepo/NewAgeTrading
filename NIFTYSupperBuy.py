@@ -45,7 +45,7 @@ CONFIG = {
     "allocation_per_trade": 35000,
     "milestone_points": 10,
     "milestone_points_by_side": {"CE": 10, "PE": 10},
-    "max_profit_points": 100,
+    "max_profit_points": 150,
     # 0 disables the corresponding daily cap. Loss is a positive amount (for example 5000).
     "max_profit_per_day": 6000,
     "max_loss_per_day": 5000,

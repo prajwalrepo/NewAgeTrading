@@ -45,7 +45,8 @@ CONFIG = {
     "allocation_per_trade": 35000,
     "milestone_points": 15,
     "milestone_points_by_side": {"CE": 15, "PE": 15},
-    "max_profit_points": 300,
+    "max_profit_points": 350,
+    "stop_loss_points": 50,
     # 0 disables the corresponding daily cap. Loss is a positive amount (for example 5000).
     "max_profit_per_day": 6000,
     "max_loss_per_day": 5000,
@@ -857,6 +858,7 @@ def _monitor_position(api, config, position, option_frame, dry_run):
     )
     favorable_move = option_price - entry_price
     max_profit_points = float(config.get("max_profit_points") or 0)
+    stop_loss_points = float(config.get("stop_loss_points") or 0)
     target_candles = option_frame
     signal_candle_time = position.get("entry_signal_candle_time")
     if signal_candle_time and "date" in option_frame:
@@ -870,11 +872,22 @@ def _monitor_position(api, config, position, option_frame, dry_run):
     profit_target_reached = (
         max_profit_points > 0 and target_price - entry_price >= max_profit_points
     )
-    if profit_target_reached or direction[-1] == -1:
+    stop_price = entry_price
+    if not target_candles.empty:
+        low_column = "low" if "low" in target_candles else "close"
+        stop_price = float(target_candles[low_column].min())
+    stop_loss_reached = (
+        stop_loss_points > 0 and entry_price - stop_price >= stop_loss_points
+    )
+    if profit_target_reached or stop_loss_reached or direction[-1] == -1:
         exit_reason = (
             f"MAX_PROFIT: +{max_profit_points:g} option points"
             if profit_target_reached
-            else "Supertrend flipped down"
+            else (
+                f"STOP_LOSS: -{stop_loss_points:g} option points"
+                if stop_loss_reached
+                else "Supertrend flipped down"
+            )
         )
         if config["enable_actual_trade"] and not dry_run and not position.get("paper_only", False):
             if not position.get("strategy_managed", False):
@@ -1450,6 +1463,7 @@ def _apply_scheduler_overrides(config):
         "milestone_points",
         "milestone_points_by_side",
         "max_profit_points",
+        "stop_loss_points",
         "max_profit_per_day",
         "max_loss_per_day",
         "enable_actual_trade",
@@ -1474,6 +1488,14 @@ def _apply_scheduler_overrides(config):
     ):
         raise ValueError(
             f"max_profit_points must be a non-negative integer in scripts.{config['script_name']}"
+        )
+    if (
+        not isinstance(config.get("stop_loss_points", 0), (int, float))
+        or isinstance(config.get("stop_loss_points", 0), bool)
+        or config.get("stop_loss_points", 0) < 0
+    ):
+        raise ValueError(
+            f"stop_loss_points must be a non-negative number in scripts.{config['script_name']}"
         )
     if not isinstance(config["enable_actual_trade"], bool):
         raise ValueError(f"enable_actual_trade must be true or false in scripts.{config['script_name']}")

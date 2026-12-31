@@ -246,8 +246,8 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
 
     def test_superbuy_max_profit_target_exits_strategy_positions(self):
         for strategy, target_points in (
-            (NIFTYSupperBuy, 100),
-            (SENSEXSupperBuy, 300),
+            (NIFTYSupperBuy, 150),
+            (SENSEXSupperBuy, 350),
         ):
             self.assertEqual(strategy.CONFIG["max_profit_points"], target_points)
             expected_milestone = 10 if strategy is NIFTYSupperBuy else 15
@@ -327,6 +327,66 @@ class SchedulerTradeSummaryTests(unittest.TestCase):
                     self.assertEqual(emit_signal.call_args.args[1], "SELL")
                     self.assertEqual(emit_signal.call_args.args[5], live)
                     self.assertIn("MAX_PROFIT", emit_signal.call_args.args[4])
+
+    def test_sensex_stop_loss_exits_at_configured_option_point_drop(self):
+        config = {**SENSEXSupperBuy.CONFIG, "enable_actual_trade": True}
+        entry_price = 100.0
+        position = {
+            "order_symbol": "SENSEX27JAN25150CE",
+            "candle_symbol": "SENSEX-28Jan27-25150-CE",
+            "side": "CE",
+            "strike": 25150,
+            "qty": 20,
+            "entry_price": entry_price,
+            "entry_signal_candle_time": "2026-12-28T09:56:00",
+            "milestone_peak_price": entry_price,
+            "next_milestone": SENSEXSupperBuy._milestone_step(config, "CE"),
+            "next_drawdown_milestone": SENSEXSupperBuy._milestone_step(config, "CE"),
+            "strategy_managed": True,
+            "paper_only": False,
+        }
+        option_frame = pd.DataFrame(
+            {
+                "close": [entry_price, entry_price - 45],
+                "high": [entry_price, entry_price],
+                "low": [entry_price, entry_price - 50],
+                "date": ["2026-12-28T09:56:00", "2026-12-28T09:58:00"],
+            }
+        )
+
+        with (
+            patch.object(SENSEXSupperBuy, "supertrend", return_value=(None, [1])),
+            patch.object(SENSEXSupperBuy, "_log"),
+            patch.object(
+                SENSEXSupperBuy, "_check_next_candle_warning", return_value=None
+            ),
+            patch.object(
+                SENSEXSupperBuy,
+                "_place_live_sell",
+                return_value=(entry_price - 45, "stop-order"),
+            ) as place_sell,
+            patch.object(SENSEXSupperBuy, "_save_live_state"),
+            patch.object(SENSEXSupperBuy, "_emit_trade_signal") as emit_signal,
+        ):
+            self.assertFalse(
+                SENSEXSupperBuy._monitor_position(
+                    Mock(),
+                    config,
+                    position,
+                    option_frame.iloc[:1],
+                    False,
+                )
+            )
+            self.assertTrue(
+                SENSEXSupperBuy._monitor_position(
+                    Mock(), config, position, option_frame, False
+                )
+            )
+
+        place_sell.assert_called_once()
+        self.assertIn("STOP_LOSS: -50 option points", position["exit_report"]["reason"])
+        self.assertEqual(emit_signal.call_args.args[1], "SELL")
+        self.assertTrue(emit_signal.call_args.args[5])
 
     def test_superbuy_live_state_preserves_strategy_ownership(self):
         for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):

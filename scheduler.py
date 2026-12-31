@@ -110,7 +110,7 @@ SCRIPTS_SCHEDULE = {
         "exclusive_group": "MCX_COMMODITY",
         "run_days": [DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, 
                      DayOfWeek.THURSDAY, DayOfWeek.FRIDAY],
-        "run_days_of_month": [1, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 25, 28],
+        "run_days_of_month": [1, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15],
         "run_time_start": "16:00",
         "run_time_end": "23:30",  # MCX trades longer
         "api_delay_seconds": 10,  # Start 60 sec after NIFTY
@@ -124,7 +124,7 @@ SCRIPTS_SCHEDULE = {
         "exclusive_group": "MCX_COMMODITY",
         "run_days": [DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, 
                      DayOfWeek.THURSDAY, DayOfWeek.FRIDAY],
-        "run_days_of_month": [1, 4, 5, 6, 11, 12, 18, 19, 20, 21, 22, 25, 27, 28],
+        "run_days_of_month": [1, 4, 5, 6, 11, 12, 18, 19, 20, 21],
         "run_time_start": "16:00",
         "run_time_end": "23:30",  # MCX trades longer
         "api_delay_seconds": 10,  # Start 90 sec after NIFTY
@@ -791,7 +791,7 @@ def should_script_run_now(script_config):
     normalized_days = [day for day in (_normalize_run_day(item) for item in allowed_days) if day is not None]
     if normalized_days and current_day not in normalized_days:
         return False
-    
+
     # Check if today (day of month) is allowed
     run_days_of_month = script_config.get("run_days_of_month")
     if run_days_of_month is not None:
@@ -849,6 +849,7 @@ TRADE_REPORT_LOCK = threading.Lock()
 PRICE_MILESTONE_EMAIL_GUARD = {}
 NEXT_CANDLE_WARNING_EMAIL_GUARD = {}
 TRADE_EVENT_EMAIL_GUARD = {}
+DAILY_LIMIT_EMAIL_GUARD = {}
 EMAIL_SEND_GUARD = {}
 EMAIL_SEND_GUARD_LOCK = threading.Lock()
 
@@ -2233,6 +2234,46 @@ def process_trade_signal(config_key, output_line, script_config=None, suppress_e
         email_trade_signal(config_key, trade, report_path)
 
 
+def process_daily_limit_paper_mode(config_key, output_line, script_config=None):
+    """Email once when a strategy disables real entries after its daily P&L cap."""
+    match = re.search(
+        r"\[DAILY LIMIT PAPER MODE\] Script=(\S+) Time=(\S+) "
+        r"Reason=(.*?) RealOrders=(\S+) PaperTracking=(\S+)",
+        output_line,
+    )
+    if not match:
+        return
+
+    script_name, event_time, reason, real_orders, paper_tracking = match.groups()
+    if real_orders.upper() != "NO" or paper_tracking.upper() != "YES":
+        return
+    email_cfg = CONFIG.get("email_notifications", {})
+    if (
+        not email_cfg.get("send_on_signals", False)
+        or (script_config is not None and not script_config.get("send_signal_emails", True))
+    ):
+        return
+
+    dedupe_key = (script_name.upper(), event_time[:10])
+    if DAILY_LIMIT_EMAIL_GUARD.get(dedupe_key):
+        return
+    DAILY_LIMIT_EMAIL_GUARD[dedupe_key] = True
+    subject = f"[DAILY LIMIT] {script_name} switched to paper trading"
+    body = (
+        f"Strategy: {script_name}\n"
+        f"Time: {event_time}\n"
+        f"Daily limit: {reason}\n"
+        "Real orders: NO\n"
+        "Paper trading: YES; the strategy will continue tracking signals and paper positions."
+    )
+    send_email_notification(
+        subject,
+        body,
+        recipients=email_cfg.get("signal_recipients"),
+        high_priority=True,
+    )
+
+
 def _matching_trade_email_was_sent(script_name, symbol, side, strike, price, event_time):
     event_datetime = _parse_report_datetime(event_time)
     now = time.monotonic()
@@ -2402,6 +2443,7 @@ def capture_script_output(config_key, process, run_log_path, run_context, script
                     logger.info(f"[{config_key}] {output}")
                     script_log_handle.write(f"{output}\n")
                     script_log_handle.flush()
+                    process_daily_limit_paper_mode(config_key, output, script_config)
                     process_trade_signal(config_key, output, script_config)
                     process_price_milestone(config_key, output, script_config)
                     process_next_candle_warning(config_key, output, script_config)

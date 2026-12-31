@@ -18,6 +18,62 @@ import scheduler
 
 
 class SchedulerTradeSummaryTests(unittest.TestCase):
+    def test_daily_cap_switches_new_entries_to_paper_mode(self):
+        config = {"enable_actual_trade": True}
+
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                self.assertFalse(strategy._is_paper_mode(config, False, None))
+                self.assertTrue(
+                    strategy._is_paper_mode(
+                        config,
+                        False,
+                        "daily profit cap reached: P&L 6000.00 >= 6000.00",
+                    )
+                )
+                self.assertTrue(strategy._is_paper_mode(config, True, None))
+
+    def test_daily_cap_paper_mode_sends_one_email_and_says_real_orders_no(self):
+        line = (
+            "[DAILY LIMIT PAPER MODE] Script=NIFTYSupperBuy "
+            "Time=2026-12-31T12:00:00 "
+            "Reason=daily profit cap reached: P&L 6000.00 >= 6000.00 "
+            "RealOrders=NO PaperTracking=YES"
+        )
+        scheduler.DAILY_LIMIT_EMAIL_GUARD.clear()
+        with (
+            patch.dict(
+                scheduler.CONFIG["email_notifications"],
+                {
+                    "send_on_signals": True,
+                    "signal_recipients": ["alerts@example.com"],
+                },
+            ),
+            patch.object(scheduler, "send_email_notification") as send_email,
+        ):
+            for strategy in ("NIFTYSupperBuy", "SENSEXSupperBuy"):
+                strategy_line = line.replace("NIFTYSupperBuy", strategy)
+                scheduler.process_daily_limit_paper_mode(
+                    strategy, strategy_line, {"send_signal_emails": True}
+                )
+                scheduler.process_daily_limit_paper_mode(
+                    strategy, strategy_line, {"send_signal_emails": True}
+                )
+
+        self.assertEqual(send_email.call_count, 2)
+        for call, strategy in zip(
+            send_email.call_args_list, ("NIFTYSupperBuy", "SENSEXSupperBuy")
+        ):
+            subject, body = call.args[:2]
+            self.assertEqual(
+                subject, f"[DAILY LIMIT] {strategy} switched to paper trading"
+            )
+            self.assertIn("Real orders: NO", body)
+            self.assertIn("continue tracking signals and paper positions", body)
+        self.assertEqual(
+            send_email.call_args_list[0].kwargs["recipients"], ["alerts@example.com"]
+        )
+
     def test_gold_fetches_two_minute_candles(self):
         api = Mock()
         api.EXCHANGE_MCX = "MCX"

@@ -673,6 +673,14 @@ def _daily_stop_reason(config):
     return None
 
 
+def _is_paper_mode(config, dry_run, daily_stop_reason):
+    return (
+        dry_run
+        or not config["enable_actual_trade"]
+        or daily_stop_reason is not None
+    )
+
+
 def _wait_for_next_candle(config):
     now = _now_ist(config)
     market_open_offset = (now.minute - 15) % INTERVAL_MINUTES
@@ -1342,11 +1350,14 @@ def run_strategy(config, dry_run=False):
             allow_entries = now.time() < entry_end_time
             daily_stop_reason = _daily_stop_reason(config)
             if daily_stop_reason and not daily_stop_logged:
-                _log(config, f"[NEW ORDERS BLOCKED] {daily_stop_reason}")
+                _log(
+                    config,
+                    f"[DAILY LIMIT PAPER MODE] Script={config['script_name']} "
+                    f"Time={_now_ist(config).strftime('%Y-%m-%dT%H:%M:%S')} "
+                    f"Reason={daily_stop_reason} RealOrders=NO PaperTracking=YES",
+                )
                 daily_stop_logged = True
             if not active_position and allow_entries and (
-                daily_stop_reason is None
-            ) and (
                 not (config["enable_actual_trade"] and not dry_run and live_positions)
             ):
                 selected = None
@@ -1359,7 +1370,7 @@ def run_strategy(config, dry_run=False):
                 if selected:
                     contract, frame, candidate = selected
                     price = candidate["price"]
-                    paper = dry_run or not config["enable_actual_trade"]
+                    paper = _is_paper_mode(config, dry_run, daily_stop_reason)
                     if paper:
                         lot_size = int(config["lot_size"])
                         unit_cost = price * lot_size

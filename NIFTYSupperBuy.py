@@ -449,13 +449,42 @@ def _margin_available(api):
     raise RuntimeError("Groww F&O margin response did not contain an available balance")
 
 
+class InsufficientMarginError(RuntimeError):
+    pass
+
+
+def _is_insufficient_margin_error(exc):
+    text = str(exc).lower()
+    return isinstance(exc, InsufficientMarginError) or (
+        "margin" in text
+        or ("insufficient" in text and any(word in text for word in ("balance", "fund", "cash")))
+        or "insufficient balance" in text
+        or "insufficient funds" in text
+        or "negative balance" in text
+        or "below one-lot premium cost" in text
+    )
+
+
+def _paper_buy_quantity(config, price):
+    lot_size = int(config["lot_size"])
+    unit_cost = float(price) * lot_size
+    budget = float(config["allocation_per_trade"])
+    if budget >= unit_cost:
+        lots = min(
+            int(budget // unit_cost),
+            int(config.get("max_lots_per_trade", 1)),
+        )
+        return max(1, lots) * lot_size
+    return lot_size
+
+
 def _place_live_buy(api, config, contract, price):
     available = _margin_available(api)
     budget = min(float(config["allocation_per_trade"]), available)
     lot_size = int(config["lot_size"])
     unit_cost = float(price) * lot_size
-    if budget < unit_cost:
-        raise RuntimeError(
+    if available <= 0 or budget < unit_cost:
+        raise InsufficientMarginError(
             f"Allocation/margin {budget:.2f} is below one-lot premium cost {unit_cost:.2f}"
         )
     lots = min(
@@ -477,7 +506,11 @@ def _place_live_buy(api, config, contract, price):
         raise RuntimeError(f"Groww returned an unexpected order response: {response!r}")
     status = str(response.get("order_status", "UNKNOWN")).upper()
     if status in {"REJECTED", "CANCELLED", "FAILED"}:
-        raise RuntimeError(f"BUY order {status}: {response.get('message') or response.get('remark') or 'no details'}")
+        detail = str(response.get("message") or response.get("remark") or "no details")
+        error = RuntimeError(f"BUY order {status}: {detail}")
+        if _is_insufficient_margin_error(error):
+            raise InsufficientMarginError(str(error)) from error
+        raise error
     order_id = response.get("groww_order_id")
     if not order_id:
         raise RuntimeError(f"BUY order has no Groww order ID; status={status}")
@@ -486,7 +519,11 @@ def _place_live_buy(api, config, contract, price):
     details = api.get_order_detail(groww_order_id=order_id, segment=api.SEGMENT_FNO)
     final_status = str(details.get("order_status", "UNKNOWN")).upper()
     if final_status not in {"EXECUTED", "COMPLETED", "DELIVERY_AWAITED"}:
-        raise RuntimeError(f"BUY order {order_id} did not execute; status={final_status}")
+        error = RuntimeError(f"BUY order {order_id} did not execute; status={final_status}")
+        detail = str(details.get("message") or details.get("remark") or details.get("rejection_reason") or "")
+        if _is_insufficient_margin_error(RuntimeError(detail)):
+            raise InsufficientMarginError(f"{error}; reason={detail}") from error
+        raise error
     fill_price = float(details.get("average_fill_price") or details.get("price") or price)
     return quantity, fill_price, str(order_id)
 
@@ -1372,26 +1409,25 @@ def run_strategy(config, dry_run=False):
                     price = candidate["price"]
                     paper = _is_paper_mode(config, dry_run, daily_stop_reason)
                     if paper:
-                        lot_size = int(config["lot_size"])
-                        unit_cost = price * lot_size
-                        budget = float(config["allocation_per_trade"])
-                        if budget < unit_cost:
-                            _log(
-                                config,
-                                f"[BUY BLOCKED] {contract['candle_symbol']}: allocation "
-                                f"{budget:.2f} is below one-lot premium cost {unit_cost:.2f}",
-                            )
-                            _wait_for_next_candle(config)
-                            continue
-                        lots = min(
-                            int(budget // unit_cost),
-                            int(config.get("max_lots_per_trade", 1)),
-                        )
-                        quantity = lots * lot_size
+                        quantity = _paper_buy_quantity(config, price)
                         fill_price, order_id, order_placed = price, None, False
                     else:
-                        quantity, fill_price, order_id = _place_live_buy(api, config, contract, price)
-                        order_placed = True
+                        try:
+                            quantity, fill_price, order_id = _place_live_buy(
+                                api, config, contract, price
+                            )
+                            order_placed = True
+                        except Exception as exc:
+                            if not _is_insufficient_margin_error(exc):
+                                raise
+                            paper = True
+                            quantity = _paper_buy_quantity(config, price)
+                            fill_price, order_id, order_placed = price, None, False
+                            _log(
+                                config,
+                                f"[MARGIN PAPER FALLBACK] {contract['candle_symbol']} "
+                                f"Reason={exc} RealOrders=NO PaperTracking=YES Qty={quantity}",
+                            )
                     active_position = {
                         **contract,
                         "qty": quantity,

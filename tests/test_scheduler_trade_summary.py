@@ -18,6 +18,42 @@ import scheduler
 
 
 class SchedulerTradeSummaryTests(unittest.TestCase):
+    def test_superbuy_negative_or_low_margin_falls_back_to_paper_quantity(self):
+        contract = {
+            "order_symbol": "TEST",
+            "candle_symbol": "TEST-CANDLE",
+        }
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                config = {
+                    **strategy.CONFIG,
+                    "lot_size": 20,
+                    "allocation_per_trade": 35000,
+                    "max_lots_per_trade": 5,
+                }
+                api = Mock()
+                api.get_available_margin_details.return_value = {
+                    "fno_margin_details": {"option_buying_power": -100.0}
+                }
+                with self.assertRaises(strategy.InsufficientMarginError):
+                    strategy._place_live_buy(api, config, contract, 100.0)
+
+                quantity = strategy._paper_buy_quantity(config, 100.0)
+                self.assertEqual(quantity, 100)
+
+                api.place_order.assert_not_called()
+
+    def test_superbuy_margin_rejection_is_classified_for_paper_fallback(self):
+        for strategy in (NIFTYSupperBuy, SENSEXSupperBuy):
+            with self.subTest(strategy=strategy.__name__):
+                error = RuntimeError("BUY rejected: insufficient available margin")
+                self.assertTrue(strategy._is_insufficient_margin_error(error))
+                self.assertFalse(
+                    strategy._is_insufficient_margin_error(
+                        RuntimeError("BUY rejected: symbol is invalid")
+                    )
+                )
+
     def test_daily_cap_switches_new_entries_to_paper_mode(self):
         config = {"enable_actual_trade": True}
 
